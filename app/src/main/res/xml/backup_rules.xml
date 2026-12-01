@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Preserve Room translation history, custom dictionary, and visual appearance preferences -->
+    <include domain="database" path="." />
+    <include domain="file" path="datastore" />
+    <!-- Never back up user-entered API keys or large downloaded offline voice models -->
+    <exclude domain="sharedpref" path="vozviva_prefs.xml" />
+    <exclude domain="file" path="sherpa_vits_models" />
+</full-backup-content>

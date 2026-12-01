@@ -1,0 +1,204 @@
+package com.example
+
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.font.FontWeight
+import com.example.audio.ChatbotAudioDspProcessor
+import com.example.data.ai.ChatbotMessage
+import com.example.data.ai.ChatbotRole
+import com.example.data.ai.ChatbotSpeechSanitizer
+import com.example.data.ai.FirebaseAiChatbotService
+import com.example.ui.components.ChatbotMarkdownFormatter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+class ChatbotV2ComponentsTest {
+
+    @Test
+    fun `speech sanitizer removes asterisks markdown syntax and adds natural list pauses`() {
+        val raw = """
+            **Oi** **Como posso ajudar você?**
+            
+            # Dicas rápidas
+            - Use `break a leg` para desejar sorte
+            - Leia o [guia oficial](https://example.com/guide)
+        """.trimIndent()
+
+        val spoken = ChatbotSpeechSanitizer.prepareForSpeech(raw)
+
+        assertFalse("Spoken text must never contain markdown asterisks", spoken.contains("*"))
+        assertFalse("Spoken text must never contain heading hashes", spoken.contains("#"))
+        assertFalse("Spoken text must never contain backticks", spoken.contains("`"))
+        assertFalse("Spoken text must strip raw URLs", spoken.contains("https://"))
+        assertTrue(spoken.contains("Oi Como posso ajudar você?"))
+        assertTrue(spoken.contains("Use break a leg para desejar sorte."))
+        assertTrue(spoken.contains("Leia o guia oficial."))
+    }
+
+    @Test
+    fun `markdown formatter renders clean rich text without raw double asterisks and preserves safe links`() {
+        val raw = """
+            ## Cumprimento natural
+            **Oi**, tudo ótimo! Em inglês você pode dizer:
+            - **How's it going?** (`informal`)
+            - Veja mais em [Dicionário](https://example.com/dict) ou [Unsafe](javascript:alert(1))
+        """.trimIndent()
+
+        val annotated = ChatbotMarkdownFormatter.parseToAnnotatedString(raw)
+        val rendered = annotated.text
+
+        assertFalse("Rendered UI text must not leak ** markers", rendered.contains("**"))
+        assertFalse("Rendered UI text must not leak raw ##", rendered.contains("##"))
+        assertFalse("Rendered UI text must not leak raw backticks", rendered.contains("`"))
+        assertTrue(rendered.contains("Oi, tudo ótimo!"))
+        assertTrue(rendered.contains("•  How's it going? (informal)"))
+
+        val hasBoldSpan = annotated.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold }
+        assertTrue("Expected bold SpanStyle on formatted spans", hasBoldSpan)
+
+        val links = annotated.getLinkAnnotations(0, annotated.length)
+        assertEquals("Only https link should become clickable LinkAnnotation", 1, links.size)
+        val urlAnnotation = links.first().item as LinkAnnotation.Url
+        assertEquals("https://example.com/dict", urlAnnotation.url)
+
+        val copied = ChatbotMarkdownFormatter.stripMarkdownForClipboard(raw)
+        assertFalse(copied.contains("**"))
+        assertTrue(copied.contains("Dicionário (https://example.com/dict)"))
+    }
+
+    @Test
+    fun `audio dsp rejects empty and corrupt odd-byte payloads`() {
+        assertNull(ChatbotAudioDspProcessor.processEncodedPayload(ByteArray(0), "audio/pcm"))
+        assertNull(ChatbotAudioDspProcessor.processEncodedPayload(byteArrayOf(1, 2, 3), "audio/L16;rate=24000"))
+
+        val truncatedWav = "RIFF".toByteArray() + ByteArray(20)
+        assertNull(ChatbotAudioDspProcessor.decodeAudioPayload(truncatedWav, "audio/wav"))
+    }
+
+    @Test
+    fun `audio dsp parses WAV header removes DC offset normalizes headroom and applies edge fade`() {
+        val sampleRate = 24_000
+        val totalSamples = 2_400 // 100ms
+        val dcShiftedSine = ShortArray(totalSamples) { i ->
+            // Clean 220Hz vocal-like fundamental + persistent +6000 DC offset
+            val wave = (5000.0 * sin(2.0 * PI * 220.0 * i / sampleRate)).toInt() + 6000
+            wave.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        val wavBytes = encodeTestWav(dcShiftedSine, sampleRate, channels = 1)
+
+        val processed = ChatbotAudioDspProcessor.processEncodedPayload(wavBytes, "audio/wav")
+        assertNotNull(processed)
+        val result = processed!!
+        assertEquals(sampleRate, result.sampleRateHz)
+        assertEquals(1, result.channelCount)
+        assertEquals(totalSamples * 2, result.pcm16Bytes.size)
+
+        val outSamples = decodeLittleEndian(result.pcm16Bytes)
+        val mean = outSamples.map { it.toDouble() }.average()
+        assertTrue("Expected DC offset near zero after processing, was $mean", abs(mean) < 150.0)
+
+        // First and last samples must be strongly attenuated by linear fade-in/out to avoid clicks.
+        val midPeak = outSamples.slice(350..2000).maxOf { abs(it.toInt()) }
+        assertTrue("Mid signal should normalize strongly (> 15000 peak), was $midPeak", midPeak > 15_000)
+        assertTrue("Fade-in start sample should stay tiny, was ${outSamples.first()}", abs(outSamples.first().toInt()) < 1500)
+        assertTrue("Fade-out end sample should stay tiny, was ${outSamples.last()}", abs(outSamples.last().toInt()) < 1500)
+    }
+
+    @Test
+    fun `audio dsp smooths harsh high-ZCR sibilance while preserving clean vocal fundamental`() {
+        val sampleRate = 24_000
+        // Build 100ms of alternating extreme +/-18000 Nyquist sibilance spikes
+        val harshSibilance = ShortArray(2400) { i ->
+            if (i % 2 == 0) 18_000 else -18_000
+        }
+        val cleanVowel = ShortArray(2400) { i ->
+            (12_000.0 * sin(2.0 * PI * 180.0 * i / sampleRate)).toInt().toShort()
+        }
+
+        val floatSibilance = FloatArray(harshSibilance.size) { harshSibilance[it] / 32768f }
+        val beforeSibilanceRms = rms(floatSibilance)
+        ChatbotAudioDspProcessor.applyTargetedSibilanceSmoothing(floatSibilance, sampleRate)
+        val afterSibilanceRms = rms(floatSibilance)
+        assertTrue(
+            "Targeted smoothing must attenuate harsh Nyquist sibilance (before=$beforeSibilanceRms, after=$afterSibilanceRms)",
+            afterSibilanceRms < beforeSibilanceRms * 0.4f
+        )
+
+        val floatVowel = FloatArray(cleanVowel.size) { cleanVowel[it] / 32768f }
+        val beforeVowelRms = rms(floatVowel)
+        ChatbotAudioDspProcessor.applyTargetedSibilanceSmoothing(floatVowel, sampleRate)
+        val afterVowelRms = rms(floatVowel)
+        assertTrue(
+            "Clean 180Hz vowel must not be damped (before=$beforeVowelRms, after=$afterVowelRms)",
+            afterVowelRms > beforeVowelRms * 0.98f
+        )
+    }
+
+    @Test
+    fun `selectContextWindowForModel keeps complete dependent pairs within char budget`() {
+        val fullHistory = listOf(
+            ChatbotMessage("u1", ChatbotRole.USER, "Pergunta antiga sobre café"),
+            ChatbotMessage("a1", ChatbotRole.ASSISTANT, "Resposta antiga sobre café"),
+            ChatbotMessage("u2", ChatbotRole.USER, "Pergunta recente sobre gírias"),
+            ChatbotMessage("a2", ChatbotRole.ASSISTANT, "Resposta recente sobre gírias"),
+            ChatbotMessage("u3", ChatbotRole.USER, "Última dúvida"),
+            ChatbotMessage("a3", ChatbotRole.ASSISTANT, "Última resposta")
+        )
+
+        // Budget allows ~2 latest pairs (4 turns), dropping oldest pair cleanly as a unit
+        val selected = FirebaseAiChatbotService.selectContextWindowForModel(
+            messages = fullHistory,
+            maxTurns = 4,
+            maxTotalChars = 500
+        )
+
+        assertEquals(4, selected.size)
+        assertEquals(listOf("u2", "a2", "u3", "a3"), selected.map { it.id })
+        // Visual fullHistory itself remains intact (6 items)
+        assertEquals(6, fullHistory.size)
+    }
+
+    private fun rms(audio: FloatArray): Double {
+        val sumSq = audio.sumOf { (it * it).toDouble() }
+        return kotlin.math.sqrt(sumSq / audio.size.coerceAtLeast(1))
+    }
+
+    private fun decodeLittleEndian(bytes: ByteArray): ShortArray {
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        return ShortArray(bytes.size / 2) { buf.short }
+    }
+
+    private fun encodeTestWav(samples: ShortArray, sampleRate: Int, channels: Int): ByteArray {
+        val dataSize = samples.size * 2
+        val byteRate = sampleRate * channels * 2
+        val out = ByteArrayOutputStream(44 + dataSize)
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(36 + dataSize)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16)
+        header.putShort(1)
+        header.putShort(channels.toShort())
+        header.putInt(sampleRate)
+        header.putInt(byteRate)
+        header.putShort((channels * 2).toShort())
+        header.putShort(16)
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(dataSize)
+        out.write(header.array())
+        val pcmBuf = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        samples.forEach { pcmBuf.putShort(it) }
+        out.write(pcmBuf.array())
+        return out.toByteArray()
+    }
+}
