@@ -42,6 +42,8 @@ credentials = "1.5.0"
 googleid = "1.1.1"
 mlkitTranslate = "17.0.3"
 mlkitTextRecognition = "16.0.1"
+mlkitLanguageId = "17.0.6"
+composablesIconsLucide = "2.2.1"
 
 
 [libraries]
@@ -98,6 +100,8 @@ androidx-credentials-play-services = { group = "androidx.credentials", name = "c
 googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }
 mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref = "mlkitTranslate" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
+mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
+composables-icons-lucide = { group = "com.composables", name = "icons-lucide-cmp", version.ref = "composablesIconsLucide" }
 
 
 [plugins]

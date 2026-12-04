@@ -5,7 +5,14 @@ import com.example.data.api.GeminiLiveWebSocketClient
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class GeminiLiveWebSocketClientTest {
 
     private lateinit var client: GeminiLiveWebSocketClient
@@ -82,5 +89,64 @@ class GeminiLiveWebSocketClientTest {
         val scrubbed = client.sanitizeSensitiveText(rawError)
         assertFalse(scrubbed.contains("AIzaSySecret123"))
         assertTrue(scrubbed.contains("?key=[REDACTED]"))
+    }
+
+    @Test
+    fun `configureBilateralLanguages builds bilateral instruction without silencing Portuguese`() {
+        client.configureBilateralLanguages(foreignLanguageCode = "es-ES", portugueseLanguageCode = "pt-BR")
+        val instruction = client.buildBilateralSystemInstruction()
+        assertTrue(instruction.contains("Espanhol"))
+        assertTrue(instruction.contains("es-ES"))
+        assertTrue(instruction.contains("pt-BR"))
+        assertFalse(instruction.contains("mantenha silêncio estrito"))
+
+        val setup = client.buildSetupPayloadJson().getJSONObject("setup")
+        assertEquals("models/gemini-2.0-flash-exp", setup.getString("model"))
+        assertTrue(setup.has("inputAudioTranscription"))
+        assertTrue(setup.has("outputAudioTranscription"))
+    }
+
+    @Test
+    fun `handleServerMessage emits inputTranscription and outputTranscription without duplicating text`() {
+        val inputs = mutableListOf<String>()
+        val outputs = mutableListOf<String>()
+        var turnCompletedCount = 0
+
+        client.listener = object : GeminiLiveListener {
+            override fun onConnected() {}
+            override fun onSetupCompleted() {}
+            override fun onDisconnected(reason: String) {}
+            override fun onAudioChunkReceived(pcmBytes: ByteArray) {}
+            override fun onTextReceived(text: String) {
+                outputs += text
+            }
+            override fun onInputTranscriptionReceived(text: String) {
+                inputs += text
+            }
+            override fun onTurnCompleted() {
+                turnCompletedCount++
+            }
+            override fun onInterrupted() {}
+            override fun onError(errorMessage: String) {}
+        }
+
+        val json = """
+            {
+              "serverContent": {
+                "inputTranscription": { "text": "Hola amigo" },
+                "outputTranscription": { "text": "Olá amigo" },
+                "modelTurn": { "parts": [ { "text": "Olá amigo" } ] },
+                "turnComplete": true
+              }
+            }
+        """.trimIndent()
+
+        client.handleServerMessage(json)
+        Thread.sleep(60)
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+
+        assertEquals(listOf("Hola amigo"), inputs)
+        assertEquals(listOf("Olá amigo"), outputs)
+        assertEquals(1, turnCompletedCount)
     }
 }

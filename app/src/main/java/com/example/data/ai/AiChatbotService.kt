@@ -2,8 +2,10 @@ package com.example.data.ai
 
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -140,7 +142,7 @@ class FirebaseAiChatbotService : AiChatbotService {
             val srcLabel = "${sanitizeChatInput(request.sourceLanguageName, 64)} (${sanitizeChatInput(request.sourceLanguageCode, 24)})"
             val tgtLabel = "${sanitizeChatInput(request.targetLanguageName, 64)} (${sanitizeChatInput(request.targetLanguageCode, 24)})"
             return buildString {
-                appendLine("Você é o Assistente de IA do V Fluent Voice, um especialista em comunicação intercultural, tradução natural, expressões idiomáticas, contexto regional, gírias e pronúncia.")
+                appendLine("Você é a Ana, a assistente de IA do V Fluent Voice, especialista em comunicação intercultural, tradução natural, expressões idiomáticas, contexto regional, gírias e pronúncia.")
                 appendLine("Par de idiomas ativo no tradutor do usuário: de $srcLabel para $tgtLabel.")
                 appendLine("Como responder:")
                 appendLine("1. Escreva de forma humana, natural, acolhedora e direta, como uma conversa real entre duas pessoas — nunca como um robô ou manual técnico.")
@@ -155,7 +157,10 @@ class FirebaseAiChatbotService : AiChatbotService {
     private val chatConfig by lazy {
         generationConfig {
             temperature = 0.65f
-            maxOutputTokens = 1024
+            maxOutputTokens = 2048
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = ThinkingLevel.MINIMAL
+            }
         }
     }
 
@@ -177,7 +182,7 @@ class FirebaseAiChatbotService : AiChatbotService {
             add(content("user") { text(systemGuide) })
             add(
                 content("model") {
-                    text("Oi! Tudo ótimo por aqui. Pode mandar sua dúvida sobre expressões, traduções, pronúncia ou qualquer assunto.")
+                    text("Oi! Eu sou a Ana e está tudo ótimo por aqui. Pode mandar sua dúvida sobre expressões, traduções, pronúncia ou qualquer assunto.")
                 }
             )
             boundedContext.forEach { msg ->

@@ -106,6 +106,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   // implementation(libs.coil.compose)
+  implementation(libs.composables.icons.lucide)
   implementation(libs.converter.moshi)
   implementation(libs.firebase.ai)
   // Uncomment to use Firestore:
@@ -121,6 +122,7 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.mlkit.translate)
   implementation(libs.mlkit.text.recognition)
+  implementation(libs.mlkit.language.id)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)

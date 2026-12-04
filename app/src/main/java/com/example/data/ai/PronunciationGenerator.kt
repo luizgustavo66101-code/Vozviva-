@@ -1,10 +1,22 @@
 package com.example.data.ai
 
+import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,9 +65,41 @@ interface PronunciationGenerator {
 class FirebasePronunciationGenerator : PronunciationGenerator {
 
     companion object {
+        private const val TAG = "PronunciationGenerator"
+        internal const val PRIMARY_MODEL = "gemini-4-hydrogen"
+        internal const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        internal const val PRIMARY_TIMEOUT_MS = 25_000L
+        internal const val FALLBACK_TIMEOUT_MS = 35_000L
         internal const val MAX_PHRASE_LENGTH = 500
         internal const val MAX_LABEL_LENGTH = 64
         internal const val MAX_BATCH_SIZE = 20
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
+
+        internal fun isTransientAiFailure(t: Throwable): Boolean {
+            if (t is RequestTimeoutException || t is QuotaExceededException) return true
+            if (t is ServerException) {
+                val message = t.message.orEmpty().lowercase()
+                if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                    return false
+                }
+                return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                    TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+            }
+            return false
+        }
 
         internal fun sanitizePromptField(raw: String, maxLength: Int = MAX_PHRASE_LENGTH): String {
             return raw
@@ -94,34 +138,86 @@ class FirebasePronunciationGenerator : PronunciationGenerator {
         )
     }
 
-    private val singleConfig by lazy {
-        generationConfig {
-            responseMimeType = "application/json"
-            responseSchema = pronunciationSchema
-            temperature = 0.2f
+    private fun singleConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = pronunciationSchema
+        temperature = 0.2f
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
         }
     }
 
-    private val batchConfig by lazy {
-        generationConfig {
-            responseMimeType = "application/json"
-            responseSchema = batchPronunciationSchema
-            temperature = 0.2f
+    private fun batchConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = batchPronunciationSchema
+        temperature = 0.2f
+        maxOutputTokens = 8192
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
         }
     }
 
-    private val model by lazy {
+    private val primarySingleModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = singleConfig
+            modelName = PRIMARY_MODEL,
+            generationConfig = singleConfig(ThinkingLevel.LOW)
         )
     }
 
-    private val batchModel by lazy {
+    private val fallbackSingleModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = batchConfig
+            modelName = FALLBACK_MODEL,
+            generationConfig = singleConfig(ThinkingLevel.MINIMAL)
         )
+    }
+
+    private val primaryBatchModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_MODEL,
+            generationConfig = batchConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val fallbackBatchModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            generationConfig = batchConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private suspend fun streamJsonWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        prompt: String
+    ): String {
+        suspend fun collectStream(model: GenerativeModel): String {
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                }
+            }
+            return buffer.toString().trim()
+        }
+
+        return withContext(Dispatchers.IO) {
+            try {
+                withTimeout(PRIMARY_TIMEOUT_MS) { collectStream(primary) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary pronunciation model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) { collectStream(fallback) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (!isTransientAiFailure(t)) throw t
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary pronunciation model hit transient failure; falling back", t)
+                withTimeout(FALLBACK_TIMEOUT_MS) { collectStream(fallback) }
+            }
+        }
     }
 
     override suspend fun generatePronunciation(
@@ -164,16 +260,18 @@ class FirebasePronunciationGenerator : PronunciationGenerator {
             appendLine(payloadJson.toString())
         }
 
-        val response = try {
-            withTimeout(30_000L) {
-                model.generateContent(prompt)
-            }
+        val rawJson = try {
+            streamJsonWithFallback(primarySingleModel, fallbackSingleModel, prompt)
         } catch (e: CancellationException) {
             throw e
+        } catch (t: Throwable) {
+            Log.e(TAG, "Pronunciation generation failed", t)
+            throw t
         }
 
-        val rawJson = response.text?.trim()
-            ?: throw IllegalStateException("O modelo de IA retornou resposta vazia.")
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("O modelo de IA retornou resposta vazia.")
+        }
 
         val pronunciation = try {
             JSONObject(rawJson)
@@ -244,16 +342,18 @@ class FirebasePronunciationGenerator : PronunciationGenerator {
             appendLine(inputJson.toString())
         }
 
-        val response = try {
-            withTimeout(45_000L) {
-                batchModel.generateContent(prompt)
-            }
+        val rawJson = try {
+            streamJsonWithFallback(primaryBatchModel, fallbackBatchModel, prompt)
         } catch (e: CancellationException) {
             throw e
+        } catch (t: Throwable) {
+            Log.e(TAG, "Batch pronunciation generation failed", t)
+            throw t
         }
 
-        val rawJson = response.text?.trim()
-            ?: throw IllegalStateException("O modelo de IA retornou resposta vazia no processamento em lote.")
+        if (rawJson.isBlank()) {
+            throw IllegalStateException("O modelo de IA retornou resposta vazia no processamento em lote.")
+        }
 
         val itemsArray = try {
             JSONObject(rawJson).optJSONArray("items")

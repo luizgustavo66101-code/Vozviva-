@@ -1,7 +1,9 @@
 package com.example.audio
 
 enum class TtsEngine {
+    NATURAL_NEURAL,
     SYSTEM_DEFAULT,
+    @Deprecated("Substituído pela síntese neural de estúdio (NATURAL_NEURAL) com fallback nativo.")
     SHERPA_ONNX_VITS
 }
 

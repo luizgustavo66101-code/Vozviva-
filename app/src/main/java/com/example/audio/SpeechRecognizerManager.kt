@@ -54,7 +54,12 @@ class SpeechRecognizerManager(private val context: Context) {
                 "de" -> "de-DE"
                 "it" -> "it-IT"
                 "ja" -> "ja-JP"
-                else -> langCode
+                "ko" -> "ko-KR"
+                "ru" -> "ru-RU"
+                "hi" -> "hi-IN"
+                "zh" -> "zh-CN"
+                "ar" -> "ar-SA"
+                else -> com.example.data.model.AvailableLanguages.find(langCode).code
             }
         }
     }
@@ -76,6 +81,8 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private var activeLanguageCode: String = "pt"
     private var isContinuousListening: Boolean = true
+    private var enableAutoLanguageDetection: Boolean = false
+    private var lastDetectedLanguageTag: String? = null
     @Volatile
     private var shouldKeepListening: Boolean = false
     private var needsFreshRecognizer: Boolean = false
@@ -90,12 +97,15 @@ class SpeechRecognizerManager(private val context: Context) {
 
     var onPartialTranscript: ((String) -> Unit)? = null
     var onFinalTranscript: ((String) -> Unit)? = null
+    var onDetectedLanguage: ((String) -> Unit)? = null
     var onErrorOccurred: ((String) -> Unit)? = null
     var onSpeechStarted: (() -> Unit)? = null
     var onSpeechEnded: (() -> Unit)? = null
     var onSessionEnded: (() -> Unit)? = null
 
     fun isSessionActive(): Boolean = shouldKeepListening || _isListening.value
+
+    fun getLastDetectedLanguageTag(): String? = lastDetectedLanguageTag
 
     private fun createRecognitionListener(owner: SpeechRecognizer): RecognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
@@ -247,6 +257,18 @@ class SpeechRecognizerManager(private val context: Context) {
             }
         }
 
+        override fun onLanguageDetection(results: Bundle) {
+            if (owner !== speechRecognizer || !shouldKeepListening) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val detected = results.getString(SpeechRecognizer.DETECTED_LANGUAGE)?.trim()
+                if (!detected.isNullOrBlank()) {
+                    lastDetectedLanguageTag = detected
+                    Log.d(TAG, "Language detected by SpeechRecognizer: $detected")
+                    onDetectedLanguage?.invoke(detected)
+                }
+            }
+        }
+
         override fun onResults(results: Bundle?) {
             if (owner !== speechRecognizer) return
             cancelWatchdogs()
@@ -254,6 +276,13 @@ class SpeechRecognizerManager(private val context: Context) {
             _currentRmsDb.value = 0
             consecutiveTransientErrors = 0
             hasEndedSpeech = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val detected = results?.getString(SpeechRecognizer.DETECTED_LANGUAGE)?.trim()
+                if (!detected.isNullOrBlank()) {
+                    lastDetectedLanguageTag = detected
+                    onDetectedLanguage?.invoke(detected)
+                }
+            }
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val finalSentence = matches?.firstOrNull()?.trim()
 
@@ -261,6 +290,7 @@ class SpeechRecognizerManager(private val context: Context) {
                 Log.d(TAG, "Final transcript received (length=${finalSentence.length})")
                 onFinalTranscript?.invoke(finalSentence)
             }
+            lastDetectedLanguageTag = null
 
             if (shouldKeepListening && isContinuousListening) {
                 needsFreshRecognizer = false
@@ -294,6 +324,13 @@ class SpeechRecognizerManager(private val context: Context) {
             if (!shouldKeepListening) return
             consecutiveTransientErrors = 0
             scheduleInactivityWatchdog(sessionId, force = false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val detected = partialResults?.getString(SpeechRecognizer.DETECTED_LANGUAGE)?.trim()
+                if (!detected.isNullOrBlank()) {
+                    lastDetectedLanguageTag = detected
+                    onDetectedLanguage?.invoke(detected)
+                }
+            }
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val partialText = matches?.firstOrNull()?.trim()
             if (!partialText.isNullOrBlank()) {
@@ -348,20 +385,26 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
-    fun startListening(languageCode: String, continuous: Boolean) {
+    fun startListening(
+        languageCode: String,
+        continuous: Boolean,
+        autoDetectLanguage: Boolean = false
+    ) {
         runOnMainThread {
-            val alreadyListeningSameLanguage = shouldKeepListening &&
+            val alreadyListeningSameConfig = shouldKeepListening &&
                 _isListening.value &&
                 activeLanguageCode == languageCode &&
+                enableAutoLanguageDetection == autoDetectLanguage &&
                 speechRecognizer != null &&
                 !needsFreshRecognizer &&
                 consecutiveTransientErrors == 0
 
             activeLanguageCode = languageCode
             isContinuousListening = continuous
+            enableAutoLanguageDetection = autoDetectLanguage
             shouldKeepListening = true
 
-            if (alreadyListeningSameLanguage) {
+            if (alreadyListeningSameConfig) {
                 // Seamlessly upgrade active walkie-talkie capture to continuous mode without restarting recognizer
                 if (continuous && hasEndedSpeech && endOfSpeechWatchdogRunnable == null) {
                     scheduleEndOfSpeechWatchdog(sessionId)
@@ -374,6 +417,7 @@ class SpeechRecognizerManager(private val context: Context) {
             sessionId++
             consecutiveTransientErrors = 0
             hasEndedSpeech = false
+            lastDetectedLanguageTag = null
             cancelScheduledRestart()
             cancelWatchdogs()
             startListeningInternal(sessionId)
@@ -403,12 +447,19 @@ class SpeechRecognizerManager(private val context: Context) {
                 return
             }
 
+            lastDetectedLanguageTag = null
             val languageTag = mapLanguageToTag(activeLanguageCode)
+            val useAndroid14AutoDetect = enableAutoLanguageDetection &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
-                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, languageTag)
+                if (!useAndroid14AutoDetect) {
+                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, languageTag)
+                } else {
+                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                }
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
@@ -641,8 +692,10 @@ class SpeechRecognizerManager(private val context: Context) {
 
     fun destroy() {
         shouldKeepListening = false
+        lastDetectedLanguageTag = null
         onPartialTranscript = null
         onFinalTranscript = null
+        onDetectedLanguage = null
         onErrorOccurred = null
         onSpeechStarted = null
         onSpeechEnded = null

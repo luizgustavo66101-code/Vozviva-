@@ -7,15 +7,21 @@ import android.content.pm.ResolveInfo
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.speech.RecognitionService
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.printToString
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
@@ -28,6 +34,7 @@ import com.example.data.ai.ChatbotSynthesizedAudio
 import com.example.data.ai.FirebaseAiChatbotService
 import com.example.data.local.AppDatabase
 import com.example.data.local.HistoryAppearancePreferences
+import com.example.data.local.VoicePreferences
 import com.example.data.model.TranslationMode
 import com.example.ui.MainScreen
 import com.example.ui.TranslationViewModel
@@ -79,6 +86,7 @@ class AiChatbotAndHamburgerMenuTest {
         Shadows.shadowOf(app.packageManager).addResolveInfoForIntent(serviceIntent, resolveInfo)
         runBlocking {
             HistoryAppearancePreferences(app).clear()
+            VoicePreferences(app).clear()
             val db = AppDatabase.getInstance(app)
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
@@ -97,6 +105,7 @@ class AiChatbotAndHamburgerMenuTest {
         viewModelStore.clear()
         runBlocking {
             HistoryAppearancePreferences(app).clear()
+            VoicePreferences(app).clear()
             val db = AppDatabase.getInstance(app)
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
@@ -144,9 +153,6 @@ class AiChatbotAndHamburgerMenuTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("ai_chatbot_bottom_sheet").assertIsDisplayed()
-        val welcomeBounds = composeTestRule.onNodeWithTag("chatbot_welcome_card").fetchSemanticsNode().boundsInRoot
-        val sheetBounds = composeTestRule.onNodeWithTag("ai_chatbot_bottom_sheet").fetchSemanticsNode().boundsInRoot
-        println("DEBUG_WELCOME: sheetBounds=$sheetBounds welcomeBounds=$welcomeBounds chip0=${composeTestRule.onNodeWithTag("chatbot_chip_0").fetchSemanticsNode().boundsInRoot}")
         composeTestRule.onNodeWithTag("chatbot_welcome_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("chatbot_chip_0").assertIsDisplayed()
 
@@ -180,7 +186,7 @@ class AiChatbotAndHamburgerMenuTest {
     }
 
     @Test
-    fun `expand and collapse toggle transitions smoothly between drawer and fullscreen`() {
+    fun `composer expand toggle resizes input field and sheet closes via kebab menu or scrim tap`() {
         composeTestRule.setContent {
             VozVivaTheme {
                 MainScreen(viewModel = viewModel)
@@ -193,22 +199,46 @@ class AiChatbotAndHamburgerMenuTest {
         composeTestRule.onNodeWithTag("menu_item_ai_chatbot").performClick()
         composeTestRule.waitForIdle()
 
-        // Starts in drawer mode
+        // Starts in 68% drawer mode with collapsed composer input
         assertFalse(viewModel.uiState.value.aiChatbot.isExpanded)
-        composeTestRule.onNodeWithTag("btn_chatbot_expand_toggle").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("btn_chatbot_expand_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Expandir campo de digitação").assertIsDisplayed()
 
-        // Expands to fullscreen
-        assertTrue(viewModel.uiState.value.aiChatbot.isExpanded)
-
-        // Clicking diagonal collapse arrow returns cleanly to drawer mode without closing
+        // Diagonal arrow expands the text field itself without altering sheet fullscreen state
         composeTestRule.onNodeWithTag("btn_chatbot_expand_toggle").performClick()
         composeTestRule.waitForIdle()
         assertFalse(viewModel.uiState.value.aiChatbot.isExpanded)
+        composeTestRule.onNodeWithContentDescription("Diminuir campo de digitação").assertIsDisplayed()
+
+        // Clicking again collapses the text field cleanly without closing the assistant
+        composeTestRule.onNodeWithTag("btn_chatbot_expand_toggle").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse(viewModel.uiState.value.aiChatbot.isExpanded)
+        composeTestRule.onNodeWithContentDescription("Expandir campo de digitação").assertIsDisplayed()
         composeTestRule.onNodeWithTag("ai_chatbot_bottom_sheet").assertIsDisplayed()
 
-        // Closing sheet resets cleanly
-        composeTestRule.onNodeWithTag("btn_chatbot_close").performClick()
+        // Top-right kebab menu keeps only "Fechar assistente" (redundant entries removed)
+        composeTestRule.onNodeWithTag("btn_chatbot_more_menu").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_item_chatbot_close").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithText("Expandir para tela inteira").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithText("Conversas salvas").fetchSemanticsNodes().size)
+
+        // Selecting Close assistant in kebab menu closes the sheet
+        composeTestRule.onNodeWithTag("menu_item_chatbot_close").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("ai_chatbot_bottom_sheet").fetchSemanticsNodes().size)
+
+        // Reopen assistant and verify tapping outside on the top scrim dismisses it
+        composeTestRule.onNodeWithTag("top_hamburger_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_item_ai_chatbot").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("ai_chatbot_bottom_sheet").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("chatbot_sheet_scrim").performTouchInput {
+            click(Offset(centerX, 24f))
+        }
         composeTestRule.waitForIdle()
         assertEquals(0, composeTestRule.onAllNodesWithTag("ai_chatbot_bottom_sheet").fetchSemanticsNodes().size)
     }
@@ -475,9 +505,6 @@ class AiChatbotAndHamburgerMenuTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("chatbot_error_banner").assertIsDisplayed()
-        val bannerBounds = composeTestRule.onNodeWithTag("chatbot_error_banner").fetchSemanticsNode().boundsInRoot
-        val retryBounds = composeTestRule.onNodeWithTag("btn_chatbot_retry").fetchSemanticsNode().boundsInRoot
-        println("DEBUG_RETRY: bannerBounds=$bannerBounds retryBounds=$retryBounds")
         composeTestRule.onNodeWithTag("btn_chatbot_retry").assertIsDisplayed()
 
         // Go online and retry
@@ -545,6 +572,168 @@ class AiChatbotAndHamburgerMenuTest {
         for (i in 1 until trimmed.size) {
             assertNotEquals(trimmed[i - 1].role, trimmed[i].role)
         }
+    }
+
+    @Test
+    fun `chatbot renders minimalist V Fluent Voice UI without center brand badge bottom close or unrequested controls`() {
+        composeTestRule.setContent {
+            VozVivaTheme {
+                MainScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("top_hamburger_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_item_ai_chatbot").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chatbot_input_field").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_chatbot_mic").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_chatbot_send").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_chatbot_more_menu").assertIsDisplayed()
+
+        // Removed center brand badge, bottom X close circle, style options, and redundant controls must not exist
+        listOf(
+            "chatbot_brand_badge",
+            "btn_chatbot_close",
+            "btn_chatbot_style_selector",
+            "chatbot_context_mode_chip",
+            "btn_chatbot_improve",
+            "btn_chatbot_native",
+            "btn_chatbot_correct",
+            "btn_chatbot_tune",
+            "btn_chatbot_composer_history",
+            "btn_chatbot_collapse_bar"
+        ).forEach { removedTag ->
+            assertEquals(
+                "Expected removed control $removedTag to be absent",
+                0,
+                composeTestRule.onAllNodesWithTag(removedTag).fetchSemanticsNodes().size
+            )
+        }
+    }
+
+    @Test
+    fun `side drawer starts closed opens left to right shows Novo chat Fixados Chats and closes on select or scrim`() {
+        viewModel.isNetworkAvailable = { true }
+        viewModel.aiChatbotStreamOverride = { req ->
+            flow { emit("Resposta para: ${req.prompt}") }
+        }
+
+        composeTestRule.setContent {
+            VozVivaTheme {
+                MainScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Open AI Assistant -> side drawer MUST start closed
+        composeTestRule.onNodeWithTag("top_hamburger_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_item_ai_chatbot").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(0, composeTestRule.onAllNodesWithTag("chatbot_conversations_panel").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("btn_chatbot_conversations").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Empty state shows Novo chat, Chats header, discreet empty message, and NO Fixados section
+        composeTestRule.onNodeWithTag("chatbot_conversations_panel").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_chatbot_drawer_new_chat").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chatbot_drawer_chats_header").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chatbot_saved_chats_empty").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("chatbot_drawer_pinned_header").fetchSemanticsNodes().size)
+
+        // Tap outside the 80% drawer on the exposed right scrim -> drawer closes cleanly while AI Assistant stays open
+        composeTestRule.onNodeWithTag("chatbot_drawer_scrim").performTouchInput {
+            click(Offset(right - 16f, centerY))
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("chatbot_conversations_panel").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("ai_chatbot_bottom_sheet").assertIsDisplayed()
+
+        // Create two conversations
+        viewModel.sendChatbotMessage("Primeira conversa")
+        awaitStreamingCondition {
+            val msgs = viewModel.uiState.value.aiChatbot.messages
+            msgs.size == 2 && !msgs.last().isStreaming
+        }
+        val conv1Id = viewModel.uiState.value.aiChatbot.activeConversationId!!
+
+        viewModel.startNewChatbotConversation()
+        viewModel.sendChatbotMessage("Segunda conversa")
+        awaitStreamingCondition {
+            val msgs = viewModel.uiState.value.aiChatbot.messages
+            msgs.size == 2 && !msgs.last().isStreaming
+        }
+        val conv2Id = viewModel.uiState.value.aiChatbot.activeConversationId!!
+
+        // Open drawer -> pin conv1 via item 3-dots menu
+        composeTestRule.onNodeWithTag("btn_chatbot_conversations").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chatbot_saved_chat_$conv1Id").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chatbot_saved_chat_$conv2Id").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("btn_chatbot_chat_menu_$conv1Id").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_item_pin_$conv1Id").performClick()
+        awaitStreamingCondition {
+            viewModel.uiState.value.aiChatbot.conversations.firstOrNull { it.id == conv1Id }?.isPinned == true
+        }
+
+        // Fixados section is now displayed with conv1 above Chats
+        composeTestRule.onNodeWithTag("chatbot_drawer_pinned_header").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chatbot_drawer_chats_header").assertIsDisplayed()
+
+        // Selecting conv1 closes drawer automatically and switches active chat
+        composeTestRule.onNodeWithTag("chatbot_saved_chat_$conv1Id").performClick()
+        awaitStreamingCondition {
+            viewModel.uiState.value.aiChatbot.activeConversationId == conv1Id
+        }
+        assertEquals(0, composeTestRule.onAllNodesWithTag("chatbot_conversations_panel").fetchSemanticsNodes().size)
+        assertEquals("Primeira conversa", viewModel.uiState.value.aiChatbot.messages.first().text)
+
+        // Reopening preserves pinned organization and history; unpinning hides Fixados again
+        composeTestRule.onNodeWithTag("btn_chatbot_conversations").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chatbot_drawer_pinned_header").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chatbot_saved_chat_$conv1Id").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chatbot_saved_chat_$conv2Id").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("btn_chatbot_chat_menu_$conv1Id").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_item_pin_$conv1Id").performClick()
+        awaitStreamingCondition {
+            viewModel.uiState.value.aiChatbot.conversations.firstOrNull { it.id == conv1Id }?.isPinned == false
+        }
+        assertEquals(0, composeTestRule.onAllNodesWithTag("chatbot_drawer_pinned_header").fetchSemanticsNodes().size)
+
+        // Long press on a conversation row shows Pin, Rename, and Delete and renames cleanly
+        composeTestRule.onNodeWithTag("chatbot_saved_chat_$conv1Id").performTouchInput {
+            longClick()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("menu_item_pin_$conv1Id").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("menu_item_rename_$conv1Id").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("menu_item_delete_$conv1Id").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("menu_item_rename_$conv1Id").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("chatbot_rename_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chatbot_rename_input").performTextReplacement("Dúvida sobre phrasal verbs")
+        composeTestRule.onNodeWithTag("btn_chatbot_rename_confirm").performClick()
+        awaitStreamingCondition {
+            viewModel.uiState.value.aiChatbot.conversations.firstOrNull { it.id == conv1Id }?.title == "Dúvida sobre phrasal verbs"
+        }
+        composeTestRule.onNodeWithText("Dúvida sobre phrasal verbs").assertIsDisplayed()
+
+        // Swipe left on drawer -> closes drawer cleanly
+        composeTestRule.onNodeWithTag("chatbot_conversations_panel").performTouchInput {
+            swipeLeft(startX = right - 24f, endX = left + 8f)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("chatbot_conversations_panel").fetchSemanticsNodes().size)
     }
 
     private fun createMinimalWavBytes(): ByteArray {

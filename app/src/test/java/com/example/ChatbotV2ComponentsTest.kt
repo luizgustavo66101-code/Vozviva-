@@ -1,13 +1,18 @@
 package com.example
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontWeight
 import com.example.audio.ChatbotAudioDspProcessor
+import com.example.data.ai.AiChatbotRequest
 import com.example.data.ai.ChatbotMessage
 import com.example.data.ai.ChatbotRole
 import com.example.data.ai.ChatbotSpeechSanitizer
 import com.example.data.ai.FirebaseAiChatbotService
+import com.example.ui.components.ChatbotContrastUtils
 import com.example.ui.components.ChatbotMarkdownFormatter
+import com.example.ui.components.ChatbotRefPalette
+import com.example.ui.components.inferChatbotSpeechLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -42,6 +47,58 @@ class ChatbotV2ComponentsTest {
         assertTrue(spoken.contains("Oi Como posso ajudar você?"))
         assertTrue(spoken.contains("Use break a leg para desejar sorte."))
         assertTrue(spoken.contains("Leia o guia oficial."))
+    }
+
+    @Test
+    fun `speech sanitizer skips fenced code blocks and strips inline HTML tags`() {
+        val raw = """
+            Olá!<br>Veja o exemplo abaixo:
+            ```kotlin
+            val secretCode = 12345
+            println("never read this aloud")
+            ```
+            Agora pratique em <b>voz alta</b>.
+        """.trimIndent()
+
+        val spoken = ChatbotSpeechSanitizer.prepareForSpeech(raw)
+
+        assertFalse("Code block internals must not be spoken", spoken.contains("secretCode"))
+        assertFalse("Code block internals must not be spoken", spoken.contains("println"))
+        assertFalse("HTML tags must be stripped", spoken.contains("<br>"))
+        assertFalse("HTML tags must be stripped", spoken.contains("<b>"))
+        assertTrue(spoken.contains("Veja o exemplo abaixo:"))
+        assertTrue(spoken.contains("Agora pratique em voz alta."))
+    }
+
+    @Test
+    fun `inferChatbotSpeechLanguage distinguishes Portuguese explanations from English replies`() {
+        assertEquals(
+            "pt-BR",
+            inferChatbotSpeechLanguage("Em inglês, essa expressão significa algo ótimo!", "en-US")
+        )
+        assertEquals(
+            "en-US",
+            inferChatbotSpeechLanguage("Hello! You can say break a leg before a show.", "en-US")
+        )
+        assertEquals(
+            "pt-BR",
+            inferChatbotSpeechLanguage("Bom dia!", "pt-BR")
+        )
+    }
+
+    @Test
+    fun `chatbot system guide identifies assistant as Ana`() {
+        val guide = FirebaseAiChatbotService.buildSystemGuide(
+            AiChatbotRequest(
+                prompt = "Oi",
+                history = emptyList(),
+                sourceLanguageCode = "pt-BR",
+                sourceLanguageName = "Português",
+                targetLanguageCode = "en-US",
+                targetLanguageName = "Inglês"
+            )
+        )
+        assertTrue(guide.contains("Ana"))
     }
 
     @Test
@@ -165,6 +222,71 @@ class ChatbotV2ComponentsTest {
         assertEquals(listOf("u2", "a2", "u3", "a3"), selected.map { it.id })
         // Visual fullHistory itself remains intact (6 items)
         assertEquals(6, fullHistory.size)
+    }
+
+    @Test
+    fun `deep slate and electric blue palette meets WCAG AA contrast thresholds`() {
+        assertEquals(Color(0xFF090B10), ChatbotRefPalette.CanvasBg)
+        assertEquals(Color(0xFF121722), ChatbotRefPalette.PanelSurface)
+        assertEquals(Color(0xFF1A2230), ChatbotRefPalette.ComposerSurface)
+        assertEquals(Color(0xFF2563EB), ChatbotRefPalette.VibrantBlue)
+        assertEquals(Color(0xFF60A5FA), ChatbotRefPalette.ElectricBlueText)
+        assertEquals(Color(0xFFF4F6FA), ChatbotRefPalette.TextPrimary)
+        assertEquals(Color(0xFFA7B0C0), ChatbotRefPalette.TextSecondary)
+        assertEquals(Color(0xFF303B4D), ChatbotRefPalette.SubtleBorder)
+        assertEquals(Color(0xFFFF4D57), ChatbotRefPalette.DestructiveRed)
+
+        val textSurfaces = listOf(
+            ChatbotRefPalette.CanvasBg,
+            ChatbotRefPalette.PanelSurface,
+            ChatbotRefPalette.ComposerSurface
+        )
+        textSurfaces.forEach { bg ->
+            assertTrue(
+                "Primary text contrast on $bg must be >= 4.5",
+                ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.TextPrimary, bg) >= 4.5
+            )
+            assertTrue(
+                "Secondary text contrast on $bg must be >= 4.5",
+                ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.TextSecondary, bg) >= 4.5
+            )
+            assertTrue(
+                "Readable secondary blue contrast on $bg must be >= 4.5",
+                ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.ElectricBlueText, bg) >= 4.5
+            )
+            assertTrue(
+                "Focus ring contrast on $bg must be >= 3.0",
+                ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.FocusRingBlue, bg) >= 3.0
+            )
+        }
+
+        assertTrue(
+            "White text on ElectricBlueButton (#2563EB) must be >= 4.5",
+            ChatbotContrastUtils.contrastRatio(Color.White, ChatbotRefPalette.ElectricBlueButton) >= 4.5
+        )
+        assertTrue(
+            "White icon on VibrantBlue (#2563EB) must be >= 3.0",
+            ChatbotContrastUtils.contrastRatio(Color.White, ChatbotRefPalette.VibrantBlue) >= 3.0
+        )
+        assertTrue(
+            "Disabled icon contrast on CircleButtonSurface must be >= 3.0",
+            ChatbotContrastUtils.contrastRatio(
+                ChatbotRefPalette.IconDisabled,
+                ChatbotRefPalette.CircleButtonSurface
+            ) >= 3.0
+        )
+        assertTrue(
+            "DestructiveRed on CanvasBg must be >= 4.5",
+            ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.DestructiveRed, ChatbotRefPalette.CanvasBg) >= 4.5
+        )
+        assertTrue(
+            "DestructiveRed on PanelSurface must be >= 4.5",
+            ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.DestructiveRed, ChatbotRefPalette.PanelSurface) >= 4.5
+        )
+        assertTrue(
+            "DestructiveRed on ErrorSurface must be >= 4.5",
+            ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.DestructiveRed, ChatbotRefPalette.ErrorSurface) >= 4.5
+        )
     }
 
     private fun rms(audio: FloatArray): Double {

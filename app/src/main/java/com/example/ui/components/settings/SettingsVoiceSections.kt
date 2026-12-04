@@ -6,9 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CloudQueue
@@ -189,7 +186,7 @@ internal fun AutoSpeakSettingCard(
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = "Sintetiza em áudio cada frase traduzida usando o motor TTS do Android.",
+                        text = "Sintetiza em áudio cada frase traduzida usando o motor de voz selecionado.",
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = SettingsPalette.TextSecondary,
                             fontSize = 12.sp,
@@ -520,13 +517,12 @@ internal fun VoiceTuningSettingCard(
     }
 }
 
+@Suppress("DEPRECATION")
 @Composable
 internal fun TtsSynthesisEngineCard(
     uiState: TranslationUiState,
     viewModel: TranslationViewModel
 ) {
-    var selectedGenderFilter by remember { mutableStateOf<VoiceGender?>(null) }
-
     SettingsGlassCard {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -544,38 +540,48 @@ internal fun TtsSynthesisEngineCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            val isSystemTts = uiState.ttsEngine == TtsEngine.SYSTEM_DEFAULT
+            val isNaturalNeural = uiState.ttsEngine == TtsEngine.NATURAL_NEURAL ||
+                uiState.ttsEngine == TtsEngine.SHERPA_ONNX_VITS
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = settingsOptionContainerColor(isSystemTts),
-                border = settingsOptionBorder(isSystemTts),
+                color = settingsOptionContainerColor(isNaturalNeural),
+                border = settingsOptionBorder(isNaturalNeural),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT) }
+                    .testTag("tts_engine_natural_option")
+                    .clickable { viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL) }
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(
-                        selected = isSystemTts,
-                        onClick = { viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT) },
+                        selected = isNaturalNeural,
+                        onClick = { viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL) },
                         colors = settingsRadioButtonColors()
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "Voz do Sistema (Android TTS Nativo)",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                color = SettingsPalette.TextPrimary,
-                                fontSize = 13.sp
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Voz Natural de Estúdio (IA)",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SettingsPalette.TextPrimary,
+                                    fontSize = 13.sp
+                                ),
+                                modifier = Modifier.weight(1f, fill = false)
                             )
-                        )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            SettingsPillBadge(
+                                text = "Recomendado",
+                                isHighlighted = isNaturalNeural
+                            )
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Voz nativa do aparelho, rápida e sem necessidade de downloads de modelos.",
+                            text = "Fala humana expressiva (Helena e Lucas) quando online, com alternância automática para a voz do aparelho offline.",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = SettingsPalette.TextSecondary,
                                 fontSize = 11.5.sp,
@@ -588,46 +594,39 @@ internal fun TtsSynthesisEngineCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val isSherpa = uiState.ttsEngine == TtsEngine.SHERPA_ONNX_VITS
+            val isSystemTts = uiState.ttsEngine == TtsEngine.SYSTEM_DEFAULT
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = settingsOptionContainerColor(isSherpa),
-                border = settingsOptionBorder(isSherpa),
+                color = settingsOptionContainerColor(isSystemTts),
+                border = settingsOptionBorder(isSystemTts),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { viewModel.setTtsEngine(TtsEngine.SHERPA_ONNX_VITS) }
+                    .testTag("tts_engine_system_option")
+                    .clickable { viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT) }
             ) {
                 Row(
                     modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(
-                        selected = isSherpa,
-                        onClick = { viewModel.setTtsEngine(TtsEngine.SHERPA_ONNX_VITS) },
+                        selected = isSystemTts,
+                        onClick = { viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT) },
                         colors = settingsRadioButtonColors()
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Vozes Neurais VITS (Sherpa-onnx)",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SettingsPalette.TextPrimary,
-                                    fontSize = 13.sp
-                                ),
-                                modifier = Modifier.weight(1f, fill = false)
+                        Text(
+                            text = "Voz do Sistema (Android TTS Nativo)",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                color = SettingsPalette.TextPrimary,
+                                fontSize = 13.sp
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            SettingsPillBadge(
-                                text = "On-Device",
-                                isHighlighted = isSherpa
-                            )
-                        }
+                        )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Modelos neurais avançados (18 a 22 MB). Voz ultra-realista 100% offline com fallback automático.",
+                            text = "Voz nativa instalada no aparelho, rápida, 100% offline e sem consumo de dados.",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 color = SettingsPalette.TextSecondary,
                                 fontSize = 11.5.sp,
@@ -637,267 +636,6 @@ internal fun TtsSynthesisEngineCard(
                     }
                 }
             }
-
-            if (isSherpa) {
-                Spacer(modifier = Modifier.height(14.dp))
-                HorizontalDivider(thickness = 0.75.dp, color = SettingsPalette.SubtleHairline)
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = "Modelos Neurais Disponíveis",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        color = SettingsPalette.TextPrimary,
-                        fontSize = 12.5.sp
-                    )
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    GenderFilterChip(
-                        label = "Todas",
-                        selected = selectedGenderFilter == null,
-                        onClick = { selectedGenderFilter = null }
-                    )
-                    GenderFilterChip(
-                        label = "Femininas",
-                        selected = selectedGenderFilter == VoiceGender.FEMALE,
-                        onClick = { selectedGenderFilter = VoiceGender.FEMALE }
-                    )
-                    GenderFilterChip(
-                        label = "Masculinas",
-                        selected = selectedGenderFilter == VoiceGender.MALE,
-                        onClick = { selectedGenderFilter = VoiceGender.MALE }
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                val filteredModels = uiState.sherpaModels.filter { model ->
-                    selectedGenderFilter == null || model.gender == selectedGenderFilter
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    filteredModels.forEach { model ->
-                        val isModelSelected = uiState.selectedSherpaModelId == model.id && model.isDownloaded
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = settingsOptionContainerColor(isModelSelected),
-                            border = settingsOptionBorder(isModelSelected),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = model.isDownloaded) {
-                                    viewModel.selectSherpaModel(model.id)
-                                }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = 8.dp)
-                                    ) {
-                                        Text(text = model.flagEmoji, fontSize = 16.sp)
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    text = model.name,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = SettingsPalette.TextPrimary,
-                                                    fontSize = 12.5.sp
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                SettingsPillBadge(
-                                                    text = if (model.gender == VoiceGender.FEMALE) "Fem" else "Masc",
-                                                    isHighlighted = isModelSelected
-                                                )
-                                            }
-                                            Text(
-                                                text = "${model.speaker} • ${model.sizeMb} MB",
-                                                color = SettingsPalette.TextSecondary,
-                                                fontSize = 11.sp
-                                            )
-                                        }
-                                    }
-
-                                    if (model.isDownloading) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            CircularProgressIndicator(
-                                                progress = { model.downloadProgress },
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = SettingsPalette.CyanAccent
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "${(model.downloadProgress * 100).toInt()}%",
-                                                fontSize = 11.sp,
-                                                color = SettingsPalette.CyanAccent,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    } else if (model.isDownloaded) {
-                                        if (isModelSelected) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = SettingsPalette.CyanAccent.copy(alpha = 0.16f),
-                                                border = BorderStroke(0.85.dp, SettingsPalette.CyanAccent.copy(alpha = 0.5f))
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        tint = SettingsPalette.CyanAccent,
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text(
-                                                        text = "Voz Ativa",
-                                                        color = SettingsPalette.CyanAccent,
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            OutlinedButton(
-                                                onClick = { viewModel.selectSherpaModel(model.id) },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(0.85.dp, SettingsPalette.TextSecondary.copy(alpha = 0.35f)),
-                                                colors = ButtonDefaults.outlinedButtonColors(
-                                                    contentColor = SettingsPalette.TextPrimary
-                                                ),
-                                                modifier = Modifier.defaultMinSize(minHeight = 32.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Usar Voz",
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        Button(
-                                            onClick = { viewModel.downloadSherpaModel(model.id) },
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                            shape = RoundedCornerShape(9.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = SettingsPalette.ElectricBlue,
-                                                contentColor = SettingsPalette.TextPrimary
-                                            ),
-                                            modifier = Modifier.defaultMinSize(minHeight = 34.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Download,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Baixar", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
-                                }
-
-                                if (model.isDownloaded) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { viewModel.previewSherpaVoice(model) },
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            border = BorderStroke(0.75.dp, SettingsPalette.CyanAccent.copy(alpha = 0.36f)),
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                contentColor = SettingsPalette.CyanAccent
-                                            ),
-                                            modifier = Modifier.defaultMinSize(minHeight = 32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.PlayArrow,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Ouvir Prévia", fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
-                                        }
-
-                                        IconButton(
-                                            onClick = { viewModel.deleteSherpaModel(model.id) },
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = "Excluir modelo",
-                                                tint = SettingsPalette.TextSecondary.copy(alpha = 0.7f),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "Nota: Se a voz neural de um idioma não estiver baixada, a tradução falará usando a voz nativa do sistema automaticamente no mesmo gênero configurado.",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = SettingsPalette.TextSecondary.copy(alpha = 0.85f),
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
-                    )
-                )
-            }
         }
     }
-}
-
-@Composable
-private fun GenderFilterChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = {
-            Text(
-                text = label,
-                fontSize = 11.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-            )
-        },
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = SettingsPalette.NestedContainer,
-            labelColor = SettingsPalette.TextSecondary,
-            selectedContainerColor = SettingsPalette.ElectricBlue.copy(alpha = 0.22f),
-            selectedLabelColor = SettingsPalette.CyanAccent
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
-            selected = selected,
-            borderColor = SettingsPalette.TextSecondary.copy(alpha = 0.22f),
-            selectedBorderColor = SettingsPalette.CyanAccent.copy(alpha = 0.55f)
-        )
-    )
 }

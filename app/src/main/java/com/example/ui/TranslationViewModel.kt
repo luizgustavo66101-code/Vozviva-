@@ -49,6 +49,9 @@ import com.example.data.local.HistoryAppearancePreferences
 import com.example.data.local.LongTextConfirmationPreferences
 import com.example.data.local.TranslationHistoryRepository
 import com.example.data.local.TranslationNaturalizationPreferences
+import com.example.data.local.VoicePreferences
+import com.example.data.mlkit.BilateralLanguageResolver
+import com.example.data.mlkit.LanguageDetectionManager
 import com.example.data.mlkit.MlKitTextRecognizerManager
 import com.example.data.mlkit.MlKitTranslationManager
 import com.example.data.model.*
@@ -96,6 +99,10 @@ data class TranslationUiState(
     val voiceEngine: VoiceEngine = VoiceEngine.NATIVE_MLKIT,
     val voiceSourceLanguage: String = "pt-BR",
     val voiceTargetLanguage: String = "en-US",
+    val lastDetectedForeignVoiceLanguage: String = BilateralLanguageResolver.DEFAULT_FOREIGN_LANGUAGE,
+    val preferredPortugueseVoiceLanguage: String = BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE,
+    val lastDetectedForeignTextLanguage: String = BilateralLanguageResolver.DEFAULT_FOREIGN_LANGUAGE,
+    val preferredPortugueseTextLanguage: String = BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE,
     val amplitude: Float = 0f,
     val decibels: Int = 0,
     val originalText: String = "",
@@ -119,7 +126,7 @@ data class TranslationUiState(
     val activeLanguagePickerTarget: LanguagePickerTarget? = null,
     val downloadedModels: Set<String> = emptySet(),
     val downloadingModels: Set<String> = emptySet(),
-    val ttsEngine: TtsEngine = TtsEngine.SYSTEM_DEFAULT,
+    val ttsEngine: TtsEngine = TtsEngine.NATURAL_NEURAL,
     val voiceGender: VoiceGender = VoiceGender.FEMALE,
     val sherpaModels: List<SherpaVoiceModel> = emptyList(),
     val selectedSherpaModelId: String = "vits-piper-pt_BR-leticia",
@@ -156,13 +163,40 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     val historyAppearancePreferences = HistoryAppearancePreferences(application)
     val longTextConfirmationPreferences = LongTextConfirmationPreferences(application)
     val translationNaturalizationPreferences = TranslationNaturalizationPreferences(application)
+    val voicePreferences = VoicePreferences(application)
     private val recorder = LiveAudioRecorder()
     private val player = LiveAudioTrackPlayer()
     private val liveClient = GeminiLiveWebSocketClient()
     private val mlKitManager = MlKitTranslationManager()
     private val mlKitTextRecognizerManager = MlKitTextRecognizerManager()
+    private val languageDetectionManager = LanguageDetectionManager()
     internal val speechRecognizerManager = SpeechRecognizerManager(application)
-    val ttsManager = TextToSpeechManager(application)
+
+    internal var isNetworkAvailable: () -> Boolean = {
+        checkDeviceNetworkConnectivity(getApplication())
+    }
+    internal var chatbotNeuralTtsOverride: (suspend (String) -> Result<ChatbotSynthesizedAudio>)? = null
+    private val chatbotNeuralTtsDelegate: ChatbotNeuralTtsService = FirebaseChatbotNeuralTtsService()
+    private val unifiedNeuralTtsService = object : ChatbotNeuralTtsService {
+        override suspend fun synthesizeFemaleSpeech(spokenText: String): Result<ChatbotSynthesizedAudio> {
+            return chatbotNeuralTtsOverride?.invoke(spokenText)
+                ?: chatbotNeuralTtsDelegate.synthesizeFemaleSpeech(spokenText)
+        }
+
+        override suspend fun synthesizeSpeech(
+            spokenText: String,
+            voiceName: String
+        ): Result<ChatbotSynthesizedAudio> {
+            if (voiceName == FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME) {
+                chatbotNeuralTtsOverride?.let { override ->
+                    return override(spokenText)
+                }
+            }
+            return chatbotNeuralTtsDelegate.synthesizeSpeech(spokenText, voiceName)
+        }
+    }
+
+    val ttsManager = TextToSpeechManager(application, isNetworkAvailable = { isNetworkAvailable() })
 
     val database = AppDatabase.getInstance(application)
     val historyRepository = TranslationHistoryRepository(database.translationDao())
@@ -170,34 +204,40 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     val chatbotHistoryRepository = ChatbotHistoryRepository(database.chatbotDao())
     val phrasebookRepository = PhrasebookRepository(mlKitManager)
     val sherpaModelManager = SherpaModelManager(application, viewModelScope)
-    val audioCoordinator = AudioSynthesisCoordinator(application, ttsManager, sherpaModelManager)
     private val audioFocusHelper = AudioFocusAndNoisyHelper(application) {
         onAudioInterrupted()
     }
+    val audioCoordinator: AudioSynthesisCoordinator = AudioSynthesisCoordinator(
+        context = application,
+        systemTts = ttsManager,
+        sherpaModelManager = sherpaModelManager,
+        neuralTtsService = unifiedNeuralTtsService,
+        isNetworkAvailable = { isNetworkAvailable() },
+        onBeforeStartNeuralAudio = {
+            player.stop()
+            audioFocusHelper.requestPlaybackFocus()
+        },
+        onNeuralAudioFinished = {
+            if (!player.isSpeaking.value && !ttsManager.isSpeaking.value) {
+                audioFocusHelper.abandonPlaybackFocus()
+            }
+        }
+    )
     internal var pronunciationGenerator: PronunciationGenerator = FirebasePronunciationGenerator()
     internal var translationNaturalizer: TranslationNaturalizer = FirebaseTranslationNaturalizer()
     internal var multimodalImageTranslator: MultimodalImageTranslator = FirebaseMultimodalImageTranslator()
     internal var aiChatbotService: AiChatbotService = FirebaseAiChatbotService()
-    private val chatbotNeuralTtsDelegate: ChatbotNeuralTtsService = FirebaseChatbotNeuralTtsService()
     internal var aiChatbotStreamOverride: ((AiChatbotRequest) -> Flow<String>)? = null
-    internal var chatbotNeuralTtsOverride: (suspend (String) -> Result<ChatbotSynthesizedAudio>)? = null
     internal var textTranslatorOverride: (suspend (String, String, String) -> Result<String>)? = null
+    internal var languageDetectorOverride: (suspend (String, String?) -> String?)? = null
     internal var translationNaturalizerOverride: (suspend (original: String, literal: String, sourceLang: String, targetLang: String) -> Result<String>)? = null
     internal var naturalizationRequestOverride: (suspend (NaturalizationRequest) -> Result<String>)? = null
     internal var imageOcrOverride: (suspend (Bitmap) -> Result<String>)? = null
     internal var multimodalImageTranslatorOverride: (suspend (ImageTranslationRequest) -> Result<ImageTranslationResult>)? = null
     internal var imageUriDecoderOverride: (suspend (Uri) -> Bitmap?)? = null
-    internal var isNetworkAvailable: () -> Boolean = {
-        checkDeviceNetworkConnectivity(getApplication())
-    }
-    internal val chatbotVoicePlayer = ChatbotVoicePlayer(
+    internal val chatbotVoicePlayer: ChatbotVoicePlayer = ChatbotVoicePlayer(
         context = application,
-        neuralTtsService = object : ChatbotNeuralTtsService {
-            override suspend fun synthesizeFemaleSpeech(spokenText: String): Result<ChatbotSynthesizedAudio> {
-                return chatbotNeuralTtsOverride?.invoke(spokenText)
-                    ?: chatbotNeuralTtsDelegate.synthesizeFemaleSpeech(spokenText)
-            }
-        },
+        neuralTtsService = unifiedNeuralTtsService,
         isNetworkAvailable = { isNetworkAvailable() },
         onBeforeStartAudio = {
             audioCoordinator.stop()
@@ -227,11 +267,19 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     private var pendingConfirmLongTextValue: Boolean? = null
     private var pendingConfirmLongTextLimit: Int? = null
     private var pendingNaturalizeValue: Boolean? = null
+    private var pendingTtsEngineValue: TtsEngine? = null
+    private var pendingVoiceGenderValue: VoiceGender? = null
+    private var pendingSpeechRateValue: Float? = null
+    private var pendingSpeechPitchValue: Float? = null
+    private var pendingAutoSpeakValue: Boolean? = null
     internal var longTextConfirmationLimit: Int = DEFAULT_LONG_TEXT_CHAR_LIMIT
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastLiteralSignature: String? = null
     private var lastLiteralTranslation: String? = null
     private var lastNaturalizedSignature: String? = null
+    private var manualTextLanguageLockedForText: String? = null
+    @Volatile
+    private var latestVoiceRecognizerLanguageTag: String? = null
 
     private val _uiState = MutableStateFlow(
         TranslationUiState(
@@ -303,6 +351,9 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     )
 
     private var accumulatedTranslatedText = StringBuilder()
+    private var accumulatedGeminiInputText = StringBuilder()
+    private var geminiInputDetectJob: Job? = null
+    private var pendingGeminiForeignSync: String? = null
     private var demoSpeechFrames = 0
     private var demoTurnJob: Job? = null
     private var geminiTurnStartTimeMs: Long = 0L
@@ -313,6 +364,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     init {
         liveClient.apiKeyProvider = { apiKeyManager.getApiKey() }
         liveClient.listener = this
+        syncGeminiLiveBilateralLanguages(reconnectIfNeeded = false)
 
         refreshApiKeyStatus()
         refreshDownloadedModels()
@@ -399,14 +451,76 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
+        viewModelScope.launch {
+            try {
+                voicePreferences.voiceSettings
+                    .distinctUntilChanged()
+                    .collect { persisted ->
+                        val resolvedEngine = pendingTtsEngineValue?.let { pending ->
+                            if (persisted.ttsEngine == pending) {
+                                pendingTtsEngineValue = null
+                                persisted.ttsEngine
+                            } else pending
+                        } ?: persisted.ttsEngine
+
+                        val resolvedGender = pendingVoiceGenderValue?.let { pending ->
+                            if (persisted.voiceGender == pending) {
+                                pendingVoiceGenderValue = null
+                                persisted.voiceGender
+                            } else pending
+                        } ?: persisted.voiceGender
+
+                        val resolvedRate = pendingSpeechRateValue?.let { pending ->
+                            if (kotlin.math.abs(persisted.speechRate - pending) < 0.01f) {
+                                pendingSpeechRateValue = null
+                                persisted.speechRate
+                            } else pending
+                        } ?: persisted.speechRate
+
+                        val resolvedPitch = pendingSpeechPitchValue?.let { pending ->
+                            if (kotlin.math.abs(persisted.speechPitch - pending) < 0.01f) {
+                                pendingSpeechPitchValue = null
+                                persisted.speechPitch
+                            } else pending
+                        } ?: persisted.speechPitch
+
+                        val resolvedAutoSpeak = pendingAutoSpeakValue?.let { pending ->
+                            if (persisted.autoSpeakVoiceTranslation == pending) {
+                                pendingAutoSpeakValue = null
+                                persisted.autoSpeakVoiceTranslation
+                            } else pending
+                        } ?: persisted.autoSpeakVoiceTranslation
+
+                        audioCoordinator.setTtsEngine(resolvedEngine)
+                        audioCoordinator.setVoiceGender(resolvedGender)
+                        audioCoordinator.setSpeechRate(resolvedRate)
+                        audioCoordinator.setSpeechPitch(resolvedPitch)
+
+                        _uiState.update {
+                            it.copy(
+                                ttsEngine = resolvedEngine,
+                                voiceGender = resolvedGender,
+                                speechRate = resolvedRate,
+                                speechPitch = resolvedPitch,
+                                autoSpeakVoiceTranslation = resolvedAutoSpeak
+                            )
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to collect voice synthesis preferences", t)
+            }
+        }
+
         registerNetworkConnectivityMonitor()
 
         // Setup SpeechRecognizerManager callbacks
         setupSpeechRecognizerCallbacks()
 
-        // Setup TTS state collection and pause continuous SpeechRecognizer while TTS speaks
+        // Setup combined TTS state collection and pause continuous SpeechRecognizer while TTS speaks
         viewModelScope.launch {
-            ttsManager.isSpeaking.collect { isSpeaking ->
+            audioCoordinator.isSpeaking.collect { isSpeaking ->
                 _uiState.update { it.copy(isTtsSpeaking = isSpeaking) }
                 if (isSpeaking) {
                     autoCollapseJob?.cancel()
@@ -430,13 +544,14 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                             if (latest.isContinuousLocked &&
                                 latest.voiceEngine == VoiceEngine.NATIVE_MLKIT &&
                                 latest.mode == TranslationMode.CONTINUOUS &&
-                                !ttsManager.isSpeaking.value &&
+                                !audioCoordinator.isSpeaking.value &&
                                 checkMicPermission()
                             ) {
                                 _uiState.update { it.copy(status = TranslationStatus.LISTENING) }
                                 speechRecognizerManager.startListening(
                                     languageCode = latest.voiceSourceLanguage,
-                                    continuous = true
+                                    continuous = true,
+                                    autoDetectLanguage = true
                                 )
                             }
                         }
@@ -554,16 +669,16 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             audioFocusHelper.requestPlaybackFocus()
         }
         ttsManager.onPlaybackFinished = {
-            if (!player.isSpeaking.value) {
+            if (!player.isSpeaking.value && !audioCoordinator.isSpeaking.value) {
                 audioFocusHelper.abandonPlaybackFocus()
             }
         }
         player.onBeforePlayback = {
-            ttsManager.stop()
+            audioCoordinator.stop()
             audioFocusHelper.requestPlaybackFocus()
         }
         player.onPlaybackIdle = {
-            if (!ttsManager.isSpeaking.value) {
+            if (!audioCoordinator.isSpeaking.value) {
                 audioFocusHelper.abandonPlaybackFocus()
             }
         }
@@ -689,7 +804,95 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private suspend fun detectLanguageTag(text: String, recognizerHint: String? = null): String? {
+        val override = languageDetectorOverride
+        return if (override != null) {
+            override(text, recognizerHint)
+        } else {
+            languageDetectionManager.identifyLanguage(text, recognizerHint)
+        }
+    }
+
+    private fun syncGeminiLiveBilateralLanguages(reconnectIfNeeded: Boolean) {
+        val current = _uiState.value
+        val foreign = BilateralLanguageResolver.resolveEffectiveForeignFallback(
+            lastForeignLanguage = current.lastDetectedForeignVoiceLanguage,
+            currentSource = current.voiceSourceLanguage,
+            currentTarget = current.voiceTargetLanguage
+        )
+        val pt = BilateralLanguageResolver.resolveEffectivePortuguese(
+            preferredPortugueseLanguage = current.preferredPortugueseVoiceLanguage,
+            currentSource = current.voiceSourceLanguage,
+            currentTarget = current.voiceTargetLanguage
+        )
+        liveClient.configureBilateralLanguages(
+            foreignLanguageCode = foreign,
+            portugueseLanguageCode = pt,
+            reconnectIfNeeded = reconnectIfNeeded
+        )
+    }
+
+    private fun resolveVoiceBilateralDirection(
+        detectedTag: String?
+    ): com.example.data.mlkit.BilateralResolution {
+        val before = _uiState.value
+        val resolution = BilateralLanguageResolver.resolveDirection(
+            detectedCode = detectedTag,
+            currentSource = before.voiceSourceLanguage,
+            currentTarget = before.voiceTargetLanguage,
+            lastForeignLanguage = before.lastDetectedForeignVoiceLanguage,
+            preferredPortugueseLanguage = before.preferredPortugueseVoiceLanguage
+        )
+        if (resolution.directionChanged || resolution.foreignLanguageUpdated) {
+            _uiState.update {
+                it.copy(
+                    voiceSourceLanguage = resolution.sourceLanguage,
+                    voiceTargetLanguage = resolution.targetLanguage,
+                    lastDetectedForeignVoiceLanguage = resolution.mostRecentForeignLanguage,
+                    preferredPortugueseVoiceLanguage = resolution.preferredPortugueseLanguage
+                )
+            }
+            if (resolution.directionChanged) {
+                refreshDictionarySnapshot(triggerOfflineTranslation = false)
+            }
+        }
+        return resolution
+    }
+
+    private fun resolveTextBilateralDirection(
+        detectedTag: String?
+    ): com.example.data.mlkit.BilateralResolution {
+        val before = _uiState.value
+        val beforeText = before.textTranslation
+        val resolution = BilateralLanguageResolver.resolveDirection(
+            detectedCode = detectedTag,
+            currentSource = beforeText.sourceLanguage,
+            currentTarget = beforeText.targetLanguage,
+            lastForeignLanguage = before.lastDetectedForeignTextLanguage,
+            preferredPortugueseLanguage = before.preferredPortugueseTextLanguage
+        )
+        if (resolution.directionChanged || resolution.foreignLanguageUpdated) {
+            _uiState.update {
+                it.copy(
+                    lastDetectedForeignTextLanguage = resolution.mostRecentForeignLanguage,
+                    preferredPortugueseTextLanguage = resolution.preferredPortugueseLanguage,
+                    textTranslation = it.textTranslation.copy(
+                        sourceLanguage = resolution.sourceLanguage,
+                        targetLanguage = resolution.targetLanguage
+                    )
+                )
+            }
+            if (resolution.directionChanged) {
+                refreshDictionarySnapshot(triggerOfflineTranslation = false)
+            }
+        }
+        return resolution
+    }
+
     private fun setupSpeechRecognizerCallbacks() {
+        speechRecognizerManager.onDetectedLanguage = { detectedTag ->
+            latestVoiceRecognizerLanguageTag = detectedTag
+        }
         speechRecognizerManager.onSpeechStarted = {
             val current = _uiState.value
             if (current.aiChatbot.isDictating) {
@@ -859,12 +1062,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun translateLiveSpeechChunk(text: String) {
+        val capturedHintTag = speechRecognizerManager.getLastDetectedLanguageTag() ?: latestVoiceRecognizerLanguageTag
         liveVoiceTranslationJob?.cancel()
         liveVoiceTranslationJob = viewModelScope.launch {
             delay(120) // Snappy debounce for streaming live speech
             val startMs = SystemClock.elapsedRealtime()
-            val sourceLang = _uiState.value.voiceSourceLanguage
-            val targetLang = _uiState.value.voiceTargetLanguage
+            val detectedTag = detectLanguageTag(text, capturedHintTag)
+            val resolution = resolveVoiceBilateralDirection(detectedTag)
+            val sourceLang = resolution.sourceLanguage
+            val targetLang = resolution.targetLanguage
             val result = translateChatText(text, sourceLang, targetLang)
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
             val latestState = _uiState.value
@@ -894,11 +1100,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun processFinalVoiceTranscript(text: String) {
+        val capturedHintTag = speechRecognizerManager.getLastDetectedLanguageTag() ?: latestVoiceRecognizerLanguageTag
+        latestVoiceRecognizerLanguageTag = null
         liveVoiceTranslationJob?.cancel()
         finalVoiceTranslationJob = viewModelScope.launch {
             val startMs = SystemClock.elapsedRealtime()
-            val sourceLang = _uiState.value.voiceSourceLanguage
-            val targetLang = _uiState.value.voiceTargetLanguage
+            val detectedTag = detectLanguageTag(text, capturedHintTag)
+            val resolution = resolveVoiceBilateralDirection(detectedTag)
+            val sourceLang = resolution.sourceLanguage
+            val targetLang = resolution.targetLanguage
             val result = translateChatText(text, sourceLang, targetLang)
             val mlKitElapsedMs = SystemClock.elapsedRealtime() - startMs
             val latestState = _uiState.value
@@ -1064,10 +1274,11 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             recorder.stopStreaming()
         }
         player.stop()
-        ttsManager.stop()
+        audioCoordinator.stop()
 
         autoCollapseJob?.cancel()
         if (engine == VoiceEngine.GEMINI_LIVE && _uiState.value.mode != TranslationMode.TEXT) {
+            syncGeminiLiveBilateralLanguages(reconnectIfNeeded = false)
             if (!liveClient.isConnected.value) {
                 liveClient.connect()
             }
@@ -1092,6 +1303,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         val current = _uiState.value
         val newSource = current.voiceTargetLanguage
         val newTarget = current.voiceSourceLanguage
+        val memory = BilateralLanguageResolver.syncMemoryForManualSelection(
+            newSource = newSource,
+            newTarget = newTarget,
+            currentForeignLanguage = current.lastDetectedForeignVoiceLanguage,
+            currentPreferredPortuguese = current.preferredPortugueseVoiceLanguage
+        )
         val shouldStopActiveNative = current.voiceEngine == VoiceEngine.NATIVE_MLKIT &&
             (current.isContinuousLocked || speechRecognizerManager.isSessionActive())
 
@@ -1106,11 +1323,16 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 voiceSourceLanguage = newSource,
                 voiceTargetLanguage = newTarget,
+                lastDetectedForeignVoiceLanguage = memory.mostRecentForeignLanguage,
+                preferredPortugueseVoiceLanguage = memory.preferredPortugueseLanguage,
                 originalText = "",
                 translatedText = "",
                 currentLatencyMs = null
             )
         }
+        syncGeminiLiveBilateralLanguages(
+            reconnectIfNeeded = current.voiceEngine == VoiceEngine.GEMINI_LIVE && current.mode != TranslationMode.TEXT
+        )
         refreshDictionarySnapshot(triggerOfflineTranslation = false)
 
         viewModelScope.launch {
@@ -1119,11 +1341,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             if (latest.voiceEngine == VoiceEngine.NATIVE_MLKIT &&
                 latest.mode == TranslationMode.CONTINUOUS &&
                 latest.isContinuousLocked &&
-                !ttsManager.isSpeaking.value &&
+                !audioCoordinator.isSpeaking.value &&
                 checkMicPermission()
             ) {
                 _uiState.update { it.copy(status = TranslationStatus.LISTENING) }
-                speechRecognizerManager.startListening(latest.voiceSourceLanguage, continuous = true)
+                speechRecognizerManager.startListening(
+                    languageCode = latest.voiceSourceLanguage,
+                    continuous = true,
+                    autoDetectLanguage = true
+                )
             }
         }
     }
@@ -1132,6 +1358,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         val current = _uiState.value
         if (current.voiceSourceLanguage == code) return
         val newTarget = if (current.voiceTargetLanguage == code) current.voiceSourceLanguage else current.voiceTargetLanguage
+        val memory = BilateralLanguageResolver.syncMemoryForManualSelection(
+            newSource = code,
+            newTarget = newTarget,
+            currentForeignLanguage = current.lastDetectedForeignVoiceLanguage,
+            currentPreferredPortuguese = current.preferredPortugueseVoiceLanguage
+        )
         val shouldStopActiveNative = current.voiceEngine == VoiceEngine.NATIVE_MLKIT &&
             (current.isContinuousLocked || speechRecognizerManager.isSessionActive())
 
@@ -1145,9 +1377,14 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update {
             it.copy(
                 voiceSourceLanguage = code,
-                voiceTargetLanguage = newTarget
+                voiceTargetLanguage = newTarget,
+                lastDetectedForeignVoiceLanguage = memory.mostRecentForeignLanguage,
+                preferredPortugueseVoiceLanguage = memory.preferredPortugueseLanguage
             )
         }
+        syncGeminiLiveBilateralLanguages(
+            reconnectIfNeeded = current.voiceEngine == VoiceEngine.GEMINI_LIVE && current.mode != TranslationMode.TEXT
+        )
         refreshDictionarySnapshot(triggerOfflineTranslation = false)
         viewModelScope.launch {
             preloadVoiceAndTextModels(code, newTarget)
@@ -1155,11 +1392,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             if (latest.voiceEngine == VoiceEngine.NATIVE_MLKIT &&
                 latest.mode == TranslationMode.CONTINUOUS &&
                 latest.isContinuousLocked &&
-                !ttsManager.isSpeaking.value &&
+                !audioCoordinator.isSpeaking.value &&
                 checkMicPermission()
             ) {
                 _uiState.update { it.copy(status = TranslationStatus.LISTENING) }
-                speechRecognizerManager.startListening(latest.voiceSourceLanguage, continuous = true)
+                speechRecognizerManager.startListening(
+                    languageCode = latest.voiceSourceLanguage,
+                    continuous = true,
+                    autoDetectLanguage = true
+                )
             }
         }
     }
@@ -1170,13 +1411,24 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         liveVoiceTranslationJob?.cancel()
         finalVoiceTranslationJob?.cancel()
         val newSource = if (current.voiceSourceLanguage == code) current.voiceTargetLanguage else current.voiceSourceLanguage
+        val memory = BilateralLanguageResolver.syncMemoryForManualSelection(
+            newSource = newSource,
+            newTarget = code,
+            currentForeignLanguage = current.lastDetectedForeignVoiceLanguage,
+            currentPreferredPortuguese = current.preferredPortugueseVoiceLanguage
+        )
 
         _uiState.update {
             it.copy(
                 voiceSourceLanguage = newSource,
-                voiceTargetLanguage = code
+                voiceTargetLanguage = code,
+                lastDetectedForeignVoiceLanguage = memory.mostRecentForeignLanguage,
+                preferredPortugueseVoiceLanguage = memory.preferredPortugueseLanguage
             )
         }
+        syncGeminiLiveBilateralLanguages(
+            reconnectIfNeeded = current.voiceEngine == VoiceEngine.GEMINI_LIVE && current.mode != TranslationMode.TEXT
+        )
         refreshDictionarySnapshot(triggerOfflineTranslation = false)
         viewModelScope.launch {
             preloadVoiceAndTextModels(newSource, code)
@@ -1284,7 +1536,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleAutoSpeakVoiceTranslation() {
-        _uiState.update { it.copy(autoSpeakVoiceTranslation = !it.autoSpeakVoiceTranslation) }
+        val next = !_uiState.value.autoSpeakVoiceTranslation
+        pendingAutoSpeakValue = next
+        _uiState.update { it.copy(autoSpeakVoiceTranslation = next) }
+        viewModelScope.launch {
+            voicePreferences.setAutoSpeakVoiceTranslation(next)
+        }
     }
 
     fun speakTranslatedVoiceText() {
@@ -1309,35 +1566,64 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         audioCoordinator.stop()
     }
 
+    @Suppress("DEPRECATION")
     fun setTtsEngine(engine: TtsEngine) {
-        audioCoordinator.setTtsEngine(engine)
+        val normalized = if (engine == TtsEngine.SHERPA_ONNX_VITS) {
+            TtsEngine.NATURAL_NEURAL
+        } else {
+            engine
+        }
+        pendingTtsEngineValue = normalized
+        audioCoordinator.setTtsEngine(normalized)
+        _uiState.update { it.copy(ttsEngine = normalized) }
+        viewModelScope.launch {
+            voicePreferences.setTtsEngine(normalized)
+        }
     }
 
     fun setVoiceGender(gender: VoiceGender) {
+        pendingVoiceGenderValue = gender
         audioCoordinator.setVoiceGender(gender)
         _uiState.update { it.copy(voiceGender = gender) }
+        viewModelScope.launch {
+            voicePreferences.setVoiceGender(gender)
+        }
     }
 
     fun previewVoicePersona(gender: VoiceGender) {
+        chatbotVoicePlayer.stop()
         audioCoordinator.previewPersona(gender)
     }
 
     fun setSpeechRate(rate: Float) {
         val clamped = rate.coerceIn(0.5f, 2.0f)
+        pendingSpeechRateValue = clamped
         audioCoordinator.setSpeechRate(clamped)
         _uiState.update { it.copy(speechRate = clamped) }
+        viewModelScope.launch {
+            voicePreferences.setSpeechRate(clamped)
+        }
     }
 
     fun setSpeechPitch(pitch: Float) {
         val clamped = pitch.coerceIn(0.5f, 1.5f)
+        pendingSpeechPitchValue = clamped
         audioCoordinator.setSpeechPitch(clamped)
         _uiState.update { it.copy(speechPitch = clamped) }
+        viewModelScope.launch {
+            voicePreferences.setSpeechPitch(clamped)
+        }
     }
 
     fun resetSpeechSettings() {
+        pendingSpeechRateValue = 1.0f
+        pendingSpeechPitchValue = 1.0f
         audioCoordinator.setSpeechRate(1.0f)
         audioCoordinator.setSpeechPitch(1.0f)
         _uiState.update { it.copy(speechRate = 1.0f, speechPitch = 1.0f) }
+        viewModelScope.launch {
+            voicePreferences.resetSpeechTuning()
+        }
     }
 
     fun selectSherpaModel(modelId: String) {
@@ -1373,6 +1659,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         refreshApiKeyStatus()
         liveClient.disconnect()
         if (_uiState.value.voiceEngine == VoiceEngine.GEMINI_LIVE && _uiState.value.mode != TranslationMode.TEXT) {
+            syncGeminiLiveBilateralLanguages(reconnectIfNeeded = false)
             liveClient.connect()
         }
     }
@@ -1382,6 +1669,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         refreshApiKeyStatus()
         liveClient.disconnect()
         if (_uiState.value.voiceEngine == VoiceEngine.GEMINI_LIVE && _uiState.value.mode != TranslationMode.TEXT) {
+            syncGeminiLiveBilateralLanguages(reconnectIfNeeded = false)
             liveClient.connect()
         }
     }
@@ -1474,7 +1762,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(mode = TranslationMode.CONTINUOUS, isContinuousLocked = true, quickTapHintVisible = false) }
 
         if (_uiState.value.voiceEngine == VoiceEngine.NATIVE_MLKIT) {
-            ttsManager.stop()
+            audioCoordinator.stop()
             _uiState.update {
                 it.copy(
                     status = TranslationStatus.LISTENING,
@@ -1484,7 +1772,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             }
             speechRecognizerManager.startListening(
                 languageCode = _uiState.value.voiceSourceLanguage,
-                continuous = true
+                continuous = true,
+                autoDetectLanguage = true
             )
             return
         }
@@ -1500,11 +1789,14 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
+        syncGeminiLiveBilateralLanguages(reconnectIfNeeded = false)
         if (!liveClient.isConnected.value) {
             liveClient.connect()
         }
         player.stop()
         accumulatedTranslatedText.clear()
+        accumulatedGeminiInputText.clear()
+        pendingGeminiForeignSync = null
         demoSpeechFrames = 0
         _uiState.update {
             it.copy(
@@ -1571,7 +1863,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(mode = TranslationMode.WALKIE_TALKIE, isContinuousLocked = false, quickTapHintVisible = false) }
 
         if (_uiState.value.voiceEngine == VoiceEngine.NATIVE_MLKIT) {
-            ttsManager.stop()
+            audioCoordinator.stop()
             _uiState.update {
                 it.copy(
                     status = TranslationStatus.LISTENING,
@@ -1583,16 +1875,20 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             }
             speechRecognizerManager.startListening(
                 languageCode = _uiState.value.voiceSourceLanguage,
-                continuous = false
+                continuous = false,
+                autoDetectLanguage = true
             )
             return
         }
 
+        syncGeminiLiveBilateralLanguages(reconnectIfNeeded = false)
         if (!liveClient.isConnected.value) {
             liveClient.connect()
         }
         player.stop()
         accumulatedTranslatedText.clear()
+        accumulatedGeminiInputText.clear()
+        pendingGeminiForeignSync = null
         demoSpeechFrames = 0
         _uiState.update {
             it.copy(
@@ -1724,12 +2020,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             recorder.stopStreaming()
         }
         player.stop()
-        ttsManager.stop()
+        audioCoordinator.stop()
         autoCollapseJob?.cancel()
         if (newMode == TranslationMode.TEXT) {
             liveClient.disconnect()
-        } else if (_uiState.value.voiceEngine == VoiceEngine.GEMINI_LIVE && !liveClient.isConnected.value) {
-            liveClient.connect()
+        } else if (_uiState.value.voiceEngine == VoiceEngine.GEMINI_LIVE) {
+            syncGeminiLiveBilateralLanguages(reconnectIfNeeded = false)
+            if (!liveClient.isConnected.value) {
+                liveClient.connect()
+            }
         }
         _uiState.update { current ->
             val clearProvisional = isProvisionalListeningPlaceholder(current.originalText) &&
@@ -3175,6 +3474,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         if (newText.isBlank()) {
+            manualTextLanguageLockedForText = null
             textTranslationJob?.cancel()
             naturalizationJob?.cancel()
             imageTranslationJob?.cancel()
@@ -3201,6 +3501,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
+        if (manualTextLanguageLockedForText != null &&
+            manualTextLanguageLockedForText?.trim() != newText.trim()
+        ) {
+            manualTextLanguageLockedForText = null
+        }
+
         val shouldPauseForLongText = origin != ChatInputOrigin.VOICE_DICTATION &&
             _uiState.value.isConfirmLongTextEnabled &&
             newText.length > longTextConfirmationLimit
@@ -3225,6 +3531,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
             return
+        }
+
+        val capturedDictationHint = if (origin == ChatInputOrigin.VOICE_DICTATION) {
+            speechRecognizerManager.getLastDetectedLanguageTag() ?: latestVoiceRecognizerLanguageTag
+        } else {
+            null
         }
 
         textTranslationJob?.cancel()
@@ -3259,13 +3571,20 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             val startMs = SystemClock.elapsedRealtime()
             val current = _uiState.value.textTranslation
             val requestedText = current.sourceText
-            val requestedSource = current.sourceLanguage
-            val requestedTarget = current.targetLanguage
             if (requestedText.isBlank()) {
                 _uiState.update {
                     it.copy(textTranslation = it.textTranslation.copy(isTranslating = false))
                 }
                 return@launch
+            }
+            val shouldAutoDetect = manualTextLanguageLockedForText == null ||
+                manualTextLanguageLockedForText?.trim() != requestedText.trim()
+            val (requestedSource, requestedTarget) = if (shouldAutoDetect) {
+                val detectedTag = detectLanguageTag(requestedText, capturedDictationHint)
+                val resolution = resolveTextBilateralDirection(detectedTag)
+                resolution.sourceLanguage to resolution.targetLanguage
+            } else {
+                current.sourceLanguage to current.targetLanguage
             }
             val result = translateChatText(
                 text = requestedText,
@@ -3341,6 +3660,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         val textToSend = current.sourceText.trim()
         if (textToSend.isBlank()) return
 
+        val shouldAutoDetectOnSubmit = manualTextLanguageLockedForText == null ||
+            manualTextLanguageLockedForText?.trim() != textToSend
+        manualTextLanguageLockedForText = null
+        val capturedDictationHint = if (current.lastInputOrigin == ChatInputOrigin.VOICE_DICTATION) {
+            speechRecognizerManager.getLastDetectedLanguageTag() ?: latestVoiceRecognizerLanguageTag
+        } else {
+            null
+        }
+
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
         if (current.isDictating) {
@@ -3406,6 +3734,9 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
         textTranslationJob = viewModelScope.launch {
             val startMs = SystemClock.elapsedRealtime()
+            var resolvedSource = sourceLang
+            var resolvedTarget = targetLang
+            var resolvedSig = sig
             val literalResult: Result<String> = if (hasFreshTranslation) {
                 val cachedLiteral = if (lastLiteralSignature == sig && !lastLiteralTranslation.isNullOrBlank()) {
                     lastLiteralTranslation!!
@@ -3414,10 +3745,17 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 Result.success(cachedLiteral)
             } else {
+                if (shouldAutoDetectOnSubmit) {
+                    val detectedTag = detectLanguageTag(textToSend, capturedDictationHint)
+                    val resolution = resolveTextBilateralDirection(detectedTag)
+                    resolvedSource = resolution.sourceLanguage
+                    resolvedTarget = resolution.targetLanguage
+                    resolvedSig = buildChatSignature(resolvedSource, resolvedTarget, textToSend)
+                }
                 translateChatText(
                     text = textToSend,
-                    sourceLang = sourceLang,
-                    targetLang = targetLang
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget
                 )
             }
             val elapsedMs = SystemClock.elapsedRealtime() - startMs
@@ -3428,8 +3766,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 val latest = _uiState.value.textTranslation
                 if (latest.sourceText.isBlank() &&
                     latest.lastOriginalText == textToSend &&
-                    latest.sourceLanguage == sourceLang &&
-                    latest.targetLanguage == targetLang
+                    latest.sourceLanguage == resolvedSource &&
+                    latest.targetLanguage == resolvedTarget
                 ) {
                     _uiState.update {
                         it.copy(
@@ -3444,15 +3782,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 return@launch
             }
 
-            lastLiteralSignature = sig
+            lastLiteralSignature = resolvedSig
             lastLiteralTranslation = literalText
 
             val midState = _uiState.value
             val midText = midState.textTranslation
             if (midText.sourceText.isNotBlank() ||
                 midText.lastOriginalText != textToSend ||
-                midText.sourceLanguage != sourceLang ||
-                midText.targetLanguage != targetLang
+                midText.sourceLanguage != resolvedSource ||
+                midText.targetLanguage != resolvedTarget
             ) {
                 return@launch
             }
@@ -3484,13 +3822,13 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 val aiResult = naturalizeChatText(
                     originalText = textToSend,
                     literalTranslation = literalText,
-                    sourceLang = sourceLang,
-                    targetLang = targetLang
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget
                 )
                 aiResult.fold(
                     onSuccess = { naturalized ->
                         val trimmed = naturalized.trim().ifBlank { literalText }
-                        lastNaturalizedSignature = sig
+                        lastNaturalizedSignature = resolvedSig
                         trimmed
                     },
                     onFailure = { err ->
@@ -3506,8 +3844,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             val latest = _uiState.value.textTranslation
             if (latest.sourceText.isNotBlank() ||
                 latest.lastOriginalText != textToSend ||
-                latest.sourceLanguage != sourceLang ||
-                latest.targetLanguage != targetLang
+                latest.sourceLanguage != resolvedSource ||
+                latest.targetLanguage != resolvedTarget
             ) {
                 return@launch
             }
@@ -3528,12 +3866,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 recordSubmittedChatTranslationToHistory(
                     originalText = textToSend,
                     translatedText = finalTranslation,
-                    sourceLanguage = sourceLang,
-                    targetLanguage = targetLang
+                    sourceLanguage = resolvedSource,
+                    targetLanguage = resolvedTarget
                 )
             }
             if (_uiState.value.autoSpeakVoiceTranslation && finalTranslation.isNotBlank()) {
-                speakTranslatedText(finalTranslation, targetLang)
+                speakTranslatedText(finalTranslation, resolvedTarget)
             }
         }
     }
@@ -3590,13 +3928,23 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         lastLiteralSignature = null
         lastLiteralTranslation = null
         lastNaturalizedSignature = null
-        val current = _uiState.value.textTranslation
+        val uiSnapshot = _uiState.value
+        val current = uiSnapshot.textTranslation
         val newSource = current.targetLanguage
         val newTarget = current.sourceLanguage
         val newSourceText = if (current.translatedText.isNotBlank()) current.translatedText else current.sourceText
+        val memory = BilateralLanguageResolver.syncMemoryForManualSelection(
+            newSource = newSource,
+            newTarget = newTarget,
+            currentForeignLanguage = uiSnapshot.lastDetectedForeignTextLanguage,
+            currentPreferredPortuguese = uiSnapshot.preferredPortugueseTextLanguage
+        )
+        manualTextLanguageLockedForText = newSourceText.takeIf { it.isNotBlank() }
 
         _uiState.update {
             it.copy(
+                lastDetectedForeignTextLanguage = memory.mostRecentForeignLanguage,
+                preferredPortugueseTextLanguage = memory.preferredPortugueseLanguage,
                 textTranslation = it.textTranslation.copy(
                     sourceLanguage = newSource,
                     targetLanguage = newTarget,
@@ -3617,7 +3965,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun selectSourceLanguage(code: String) {
-        val current = _uiState.value.textTranslation
+        val uiSnapshot = _uiState.value
+        val current = uiSnapshot.textTranslation
         if (current.sourceLanguage == code) return
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
@@ -3626,8 +3975,17 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         lastLiteralTranslation = null
         lastNaturalizedSignature = null
         val newTarget = if (current.targetLanguage == code) current.sourceLanguage else current.targetLanguage
+        val memory = BilateralLanguageResolver.syncMemoryForManualSelection(
+            newSource = code,
+            newTarget = newTarget,
+            currentForeignLanguage = uiSnapshot.lastDetectedForeignTextLanguage,
+            currentPreferredPortuguese = uiSnapshot.preferredPortugueseTextLanguage
+        )
+        manualTextLanguageLockedForText = current.sourceText.takeIf { it.isNotBlank() }
         _uiState.update {
             it.copy(
+                lastDetectedForeignTextLanguage = memory.mostRecentForeignLanguage,
+                preferredPortugueseTextLanguage = memory.preferredPortugueseLanguage,
                 textTranslation = it.textTranslation.copy(
                     sourceLanguage = code,
                     targetLanguage = newTarget,
@@ -3647,7 +4005,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun selectTargetLanguage(code: String) {
-        val current = _uiState.value.textTranslation
+        val uiSnapshot = _uiState.value
+        val current = uiSnapshot.textTranslation
         if (current.targetLanguage == code) return
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
@@ -3656,8 +4015,17 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         lastLiteralTranslation = null
         lastNaturalizedSignature = null
         val newSource = if (current.sourceLanguage == code) current.targetLanguage else current.sourceLanguage
+        val memory = BilateralLanguageResolver.syncMemoryForManualSelection(
+            newSource = newSource,
+            newTarget = code,
+            currentForeignLanguage = uiSnapshot.lastDetectedForeignTextLanguage,
+            currentPreferredPortuguese = uiSnapshot.preferredPortugueseTextLanguage
+        )
+        manualTextLanguageLockedForText = current.sourceText.takeIf { it.isNotBlank() }
         _uiState.update {
             it.copy(
+                lastDetectedForeignTextLanguage = memory.mostRecentForeignLanguage,
+                preferredPortugueseTextLanguage = memory.preferredPortugueseLanguage,
                 textTranslation = it.textTranslation.copy(
                     sourceLanguage = newSource,
                     targetLanguage = code,
@@ -3677,6 +4045,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun clearTextTranslation() {
+        manualTextLanguageLockedForText = null
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
         imageTranslationJob?.cancel()
@@ -3713,7 +4082,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         if (!checkMicPermission()) return
-        ttsManager.stop()
+        audioCoordinator.stop()
         player.stop()
         val sourceLang = _uiState.value.textTranslation.sourceLanguage
         _uiState.update {
@@ -3726,7 +4095,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }
         speechRecognizerManager.startListening(
             languageCode = sourceLang,
-            continuous = false
+            continuous = false,
+            autoDetectLanguage = true
         )
     }
 
@@ -3849,32 +4219,92 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    override fun onInputTranscriptionReceived(text: String) {
+        if (text.isBlank()) return
+        autoCollapseJob?.cancel()
+        accumulatedGeminiInputText.append(text)
+        val fullTranscript = accumulatedGeminiInputText.toString().trim()
+        if (fullTranscript.isEmpty()) return
+
+        _uiState.update {
+            it.copy(originalText = fullTranscript)
+        }
+
+        geminiInputDetectJob?.cancel()
+        geminiInputDetectJob = viewModelScope.launch {
+            val detectedTag = detectLanguageTag(fullTranscript, null)
+            val resolution = resolveVoiceBilateralDirection(detectedTag)
+            if (resolution.foreignLanguageUpdated) {
+                pendingGeminiForeignSync = resolution.mostRecentForeignLanguage
+            }
+        }
+    }
+
     override fun onTurnCompleted() {
         isGeminiAwaitingFirstChunk = false
+        val pendingDetectJob = geminiInputDetectJob
+        val finalInputTranscript = accumulatedGeminiInputText.toString().trim()
         val finalTranslation = accumulatedTranslatedText.toString().trim()
-        if (finalTranslation.isNotEmpty()) {
-            val original = _uiState.value.originalText.ifBlank { "Voz detectada" }
-            val sourceLangCode = _uiState.value.voiceSourceLanguage
-            val targetLangCode = _uiState.value.voiceTargetLanguage
-            val item = TranslationItem(
-                originalText = original,
-                translatedText = finalTranslation,
-                sourceLanguage = sourceLangCode,
-                targetLanguage = targetLangCode,
-                timestamp = System.currentTimeMillis()
-            )
-            _uiState.update { current ->
-                current.copy(
-                    history = listOf(item) + current.history
-                )
+
+        val current = _uiState.value
+        val nextStatus = when {
+            current.status == TranslationStatus.SPEAKING && player.isSpeaking.value -> TranslationStatus.SPEAKING
+            current.isContinuousLocked && (recorder.isRecording.value || speechRecognizerManager.isListening.value) -> TranslationStatus.LISTENING
+            else -> TranslationStatus.IDLE
+        }
+        if (current.status != nextStatus) {
+            _uiState.update { it.copy(status = nextStatus) }
+        }
+        accumulatedTranslatedText.clear()
+        accumulatedGeminiInputText.clear()
+        if (nextStatus == TranslationStatus.IDLE) {
+            scheduleAutoCollapseIfEligible()
+        }
+
+        viewModelScope.launch {
+            if (finalInputTranscript.isNotBlank()) {
+                if (pendingDetectJob?.isActive == true) {
+                    pendingDetectJob.join()
+                } else {
+                    val detectedTag = detectLanguageTag(finalInputTranscript, null)
+                    val res = resolveVoiceBilateralDirection(detectedTag)
+                    if (res.foreignLanguageUpdated) {
+                        pendingGeminiForeignSync = res.mostRecentForeignLanguage
+                    }
+                }
             }
-            viewModelScope.launch {
+
+            if (finalTranslation.isNotEmpty()) {
+                val original = if (finalInputTranscript.isNotBlank()) {
+                    finalInputTranscript
+                } else {
+                    _uiState.value.originalText.takeIf { !isProvisionalListeningPlaceholder(it) }.orEmpty().ifBlank { "Voz detectada" }
+                }
+                val currentForSave = _uiState.value
+                val sourceLangCode = currentForSave.voiceSourceLanguage
+                val targetLangCode = currentForSave.voiceTargetLanguage
+                val sourceInfo = AvailableLanguages.find(sourceLangCode)
+                val targetInfo = AvailableLanguages.find(targetLangCode)
+                val detectedLabel = "${sourceInfo.flagEmoji} ${sourceInfo.displayName} → ${targetInfo.flagEmoji} ${targetInfo.displayName}"
+                val item = TranslationItem(
+                    originalText = original,
+                    translatedText = finalTranslation,
+                    sourceLanguage = sourceLangCode,
+                    targetLanguage = targetLangCode,
+                    detectedLanguage = detectedLabel,
+                    timestamp = System.currentTimeMillis()
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        history = listOf(item) + state.history
+                    )
+                }
                 val newId = historyRepository.saveTranslation(
                     originalText = original,
                     translatedText = finalTranslation,
                     sourceLanguage = sourceLangCode,
                     targetLanguage = targetLangCode,
-                    detectedLanguage = "Gemini Live"
+                    detectedLanguage = detectedLabel
                 )
                 if (newId > 0) {
                     requestPronunciationForItem(
@@ -3886,27 +4316,27 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
             }
-        }
-        val current = _uiState.value
-        val nextStatus = when {
-            current.status == TranslationStatus.SPEAKING && player.isSpeaking.value -> TranslationStatus.SPEAKING
-            current.isContinuousLocked && (recorder.isRecording.value || speechRecognizerManager.isListening.value) -> TranslationStatus.LISTENING
-            else -> TranslationStatus.IDLE
-        }
-        if (current.status != nextStatus) {
-            _uiState.update { it.copy(status = nextStatus) }
-        }
-        accumulatedTranslatedText.clear()
-        if (nextStatus == TranslationStatus.IDLE) {
-            scheduleAutoCollapseIfEligible()
+
+            val pendingForeign = pendingGeminiForeignSync
+            pendingGeminiForeignSync = null
+            if (pendingForeign != null) {
+                liveClient.configureBilateralLanguages(
+                    foreignLanguageCode = pendingForeign,
+                    portugueseLanguageCode = _uiState.value.preferredPortugueseVoiceLanguage,
+                    reconnectIfNeeded = true
+                )
+            }
         }
     }
 
     override fun onInterrupted() {
         isGeminiAwaitingFirstChunk = false
+        geminiInputDetectJob?.cancel()
+        pendingGeminiForeignSync = null
         Log.d(TAG, "Interruption detected: stopping playback")
         player.stop()
         accumulatedTranslatedText.clear()
+        accumulatedGeminiInputText.clear()
         val nextStatus = if (_uiState.value.isContinuousLocked && recorder.isRecording.value) {
             TranslationStatus.LISTENING
         } else {
@@ -3930,7 +4360,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun onAudioInterrupted() {
         demoTurnJob?.cancel()
-        ttsManager.stop()
+        audioCoordinator.stop()
         player.stop()
         audioFocusHelper.abandonPlaybackFocus()
         _uiState.update { current ->
@@ -3964,7 +4394,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             recorder.stopStreaming()
         }
         player.stop()
-        ttsManager.stop()
+        audioCoordinator.stop()
         chatbotVoicePlayer.onBackgrounded()
         audioFocusHelper.abandonPlaybackFocus()
         liveClient.disconnect()
@@ -3998,7 +4428,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         if (current.aiChatbot.isSending) return
         if (!checkMicPermission()) return
 
-        ttsManager.stop()
+        audioCoordinator.stop()
         player.stop()
         chatbotVoicePlayer.stop()
         if (current.textTranslation.isDictating) {
@@ -4558,6 +4988,29 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun togglePinChatbotConversation(conversationId: Long) {
+        val target = _uiState.value.aiChatbot.conversations.firstOrNull { it.id == conversationId } ?: return
+        viewModelScope.launch {
+            try {
+                chatbotHistoryRepository.setConversationPinned(conversationId, !target.isPinned)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to toggle pin for chatbot conversation $conversationId", t)
+            }
+        }
+    }
+
+    fun renameChatbotConversation(conversationId: Long, newTitle: String) {
+        val clean = newTitle.trim().take(80)
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            try {
+                chatbotHistoryRepository.renameConversation(conversationId, clean)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to rename chatbot conversation $conversationId", t)
+            }
+        }
+    }
+
     fun clearChatbotConversation() {
         val activeId = _uiState.value.aiChatbot.activeConversationId
         aiChatbotJob?.cancel()
@@ -4606,6 +5059,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         finalVoiceTranslationJob?.cancel()
         autoCollapseJob?.cancel()
         demoTurnJob?.cancel()
+        geminiInputDetectJob?.cancel()
         resumeSpeechAfterTtsJob?.cancel()
         batchSyncJob?.cancel()
         dictionaryTranslationJob?.cancel()
@@ -4629,6 +5083,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         liveClient.release()
         mlKitManager.close()
         mlKitTextRecognizerManager.close()
+        languageDetectionManager.close()
         audioFocusHelper.release()
     }
 }

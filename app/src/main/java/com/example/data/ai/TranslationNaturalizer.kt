@@ -4,7 +4,9 @@ import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -179,6 +181,10 @@ class FirebaseTranslationNaturalizer : TranslationNaturalizer {
             responseMimeType = "application/json"
             responseSchema = naturalizeSchema
             temperature = 0.35f
+            maxOutputTokens = 4096
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = ThinkingLevel.MINIMAL
+            }
         }
     }
 
@@ -199,13 +205,21 @@ class FirebaseTranslationNaturalizer : TranslationNaturalizer {
         val prompt = buildPrompt(request)
 
         return try {
-            val response = withTimeout(60_000L) {
+            val rawJson = withTimeout(35_000L) {
                 withContext(Dispatchers.IO) {
-                    model.generateContent(prompt)
+                    val buffer = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            buffer.append(delta)
+                        }
+                    }
+                    buffer.toString().trim()
                 }
             }
-            val rawJson = response.text?.trim()
-                ?: throw IllegalStateException("A IA retornou resposta vazia ao naturalizar.")
+            if (rawJson.isBlank()) {
+                throw IllegalStateException("A IA retornou resposta vazia ao naturalizar.")
+            }
             val naturalized = JSONObject(rawJson)
                 .optString("naturalizedText")
                 .trim()

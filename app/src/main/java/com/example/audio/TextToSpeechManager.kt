@@ -1,6 +1,7 @@
 package com.example.audio
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -10,14 +11,124 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 
-class TextToSpeechManager(private val context: Context) : TextToSpeech.OnInitListener {
+class TextToSpeechManager(
+    private val context: Context,
+    private val isNetworkAvailable: () -> Boolean = { true }
+) : TextToSpeech.OnInitListener {
+
+    private data class PendingSpeakRequest(
+        val text: String,
+        val languageCode: String,
+        val rate: Float,
+        val pitch: Float,
+        val gender: VoiceGender
+    )
 
     companion object {
         private const val TAG = "TextToSpeechManager"
+
+        internal fun isGenderMatchedVoice(voice: Voice, gender: VoiceGender): Boolean {
+            if (gender == VoiceGender.SYSTEM_DEFAULT) return true
+            val name = voice.name.lowercase()
+            return when (gender) {
+                VoiceGender.FEMALE ->
+                    name.contains("female") || name.contains("woman") || name.contains("-fem") ||
+                        name.contains("f0") || name.contains("f1") || name.contains("sfg") || name.contains("jab")
+                VoiceGender.MALE ->
+                    name.contains("male") || name.contains("man") || name.contains("-mal") ||
+                        name.contains("m0") || name.contains("m1") || name.contains("ptd") || name.contains("smd")
+                VoiceGender.SYSTEM_DEFAULT -> true
+            }
+        }
+
+        internal fun scoreSystemVoice(
+            voice: Voice,
+            locale: Locale,
+            gender: VoiceGender,
+            networkOnline: Boolean = true
+        ): Int {
+            if (voice.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true) {
+                return Int.MIN_VALUE / 2
+            }
+            val name = voice.name.lowercase()
+            var score = voice.quality * 3
+
+            if (voice.isNetworkConnectionRequired && !networkOnline) {
+                score -= 2500
+            }
+            if (locale.country.isNotBlank()) {
+                if (voice.locale.country.equals(locale.country, ignoreCase = true)) {
+                    score += 300
+                } else if (voice.locale.country.isNotBlank()) {
+                    score -= 60
+                }
+            }
+
+            // Heavily penalize legacy compressed GPS navigation voices (afs = Acoustic Fast Synthesis)
+            if (name.contains("afs")) {
+                score -= 1200
+            }
+
+            // Reward modern neural, network (when online), or high-definition local synthesis
+            if (name.contains("neural") || name.contains("wavenet")) {
+                score += if (voice.isNetworkConnectionRequired && !networkOnline) 0 else 450
+            } else if (name.contains("network")) {
+                score += if (networkOnline) 350 else -150
+            } else if (name.contains("local")) {
+                score += 180
+            }
+
+            if (name.contains("jab") || name.contains("sfg") || name.contains("ptd")) {
+                score += 250
+            }
+
+            when (gender) {
+                VoiceGender.FEMALE -> {
+                    if (isGenderMatchedVoice(voice, VoiceGender.FEMALE)) {
+                        score += 500
+                    }
+                    if (name.contains("male") || name.contains("man") || name.contains("-mal") ||
+                        name.contains("m0") || name.contains("m1") || name.contains("ptd") || name.contains("smd")
+                    ) {
+                        score -= 800
+                    }
+                }
+                VoiceGender.MALE -> {
+                    if (isGenderMatchedVoice(voice, VoiceGender.MALE)) {
+                        score += 500
+                    }
+                    if (name.contains("female") || name.contains("woman") || name.contains("-fem") ||
+                        name.contains("f0") || name.contains("f1") || name.contains("sfg") || name.contains("jab")
+                    ) {
+                        score -= 800
+                    }
+                }
+                VoiceGender.SYSTEM_DEFAULT -> Unit
+            }
+
+            return score
+        }
+
+        internal fun resolveLocale(languageCode: String): Locale {
+            if (languageCode.contains('-')) {
+                return Locale.forLanguageTag(languageCode)
+            }
+            return when (languageCode.lowercase().take(2)) {
+                "pt" -> Locale.forLanguageTag("pt-BR")
+                "en" -> Locale.US
+                "es" -> Locale.forLanguageTag("es-ES")
+                "fr" -> Locale.FRANCE
+                "de" -> Locale.GERMANY
+                "it" -> Locale.ITALY
+                "ja" -> Locale.JAPAN
+                else -> Locale.forLanguageTag(languageCode)
+            }
+        }
     }
 
     private var tts: TextToSpeech? = null
     private var isInitialized = false
+    private var pendingSpeakRequest: PendingSpeakRequest? = null
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -40,6 +151,16 @@ class TextToSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             isInitialized = true
+            try {
+                tts?.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to set TTS audio attributes", t)
+            }
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {
                     _isSpeaking.value = true
@@ -66,7 +187,19 @@ class TextToSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
                     onPlaybackFinished?.invoke()
                 }
             })
+
+            pendingSpeakRequest?.let { pending ->
+                pendingSpeakRequest = null
+                speak(
+                    text = pending.text,
+                    languageCode = pending.languageCode,
+                    rate = pending.rate,
+                    pitch = pending.pitch,
+                    gender = pending.gender
+                )
+            }
         } else {
+            pendingSpeakRequest = null
             Log.w(TAG, "TTS initialization failed with status: $status")
         }
     }
@@ -102,39 +235,30 @@ class TextToSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
         pitch: Float = currentPitch,
         gender: VoiceGender = currentGender
     ) {
-        if (!isInitialized || text.isBlank()) return
+        if (text.isBlank()) return
+        if (!isInitialized) {
+            pendingSpeakRequest = PendingSpeakRequest(text, languageCode, rate, pitch, gender)
+            return
+        }
         if (onBeforeSpeak?.invoke() == false) return
 
-        val locale = if (languageCode.contains('-')) {
-            Locale.forLanguageTag(languageCode)
-        } else {
-            val cleanLang = languageCode.lowercase().take(2)
-            when (cleanLang) {
-                "pt" -> Locale.forLanguageTag("pt-BR")
-                "en" -> Locale.US
-                "es" -> Locale.forLanguageTag("es-ES")
-                "fr" -> Locale.FRANCE
-                "de" -> Locale.GERMANY
-                "it" -> Locale.ITALY
-                "ja" -> Locale.JAPAN
-                else -> Locale.forLanguageTag(languageCode)
-            }
-        }
+        val locale = resolveLocale(languageCode)
 
         try {
             tts?.language = locale
+            val matchedNativeGender = applyBestVoiceForGender(locale, gender)
 
-            // Attempt to choose an installed voice by gender filter
-            applyBestVoiceForGender(locale, gender)
-
-            // Harmonic acoustic calibration:
-            // Helena (Female): pitch 1.05x, rate 1.02x (smooth, natural feminine acoustic without metallic artifacts)
-            // Lucas (Male): pitch 0.90x, rate 0.98x (grounded, resonant masculine presence)
-            // System Default: neutral pitch 1.0x, rate 1.0x
-            val (effectivePitch, effectiveRate) = when (gender) {
-                VoiceGender.FEMALE -> Pair((pitch * 1.05f).coerceIn(0.5f, 1.8f), (rate * 1.02f).coerceIn(0.5f, 2.0f))
-                VoiceGender.MALE -> Pair((pitch * 0.90f).coerceIn(0.5f, 1.8f), (rate * 0.98f).coerceIn(0.5f, 2.0f))
-                VoiceGender.SYSTEM_DEFAULT -> Pair(pitch.coerceIn(0.5f, 1.8f), rate.coerceIn(0.5f, 2.0f))
+            // Respect native voice timbre cleanly when a voice of the chosen gender was matched;
+            // only apply a subtle pitch nudge as fallback when the device lacks a matching timbre.
+            val effectiveRate = rate.coerceIn(0.5f, 2.0f)
+            val effectivePitch = if (matchedNativeGender || gender == VoiceGender.SYSTEM_DEFAULT) {
+                pitch.coerceIn(0.5f, 1.8f)
+            } else {
+                when (gender) {
+                    VoiceGender.FEMALE -> (pitch * 1.03f).coerceIn(0.5f, 1.8f)
+                    VoiceGender.MALE -> (pitch * 0.94f).coerceIn(0.5f, 1.8f)
+                    VoiceGender.SYSTEM_DEFAULT -> pitch.coerceIn(0.5f, 1.8f)
+                }
             }
 
             tts?.setSpeechRate(effectiveRate)
@@ -147,73 +271,22 @@ class TextToSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
         }
     }
 
-    private fun applyBestVoiceForGender(locale: Locale, gender: VoiceGender) {
-        try {
-            val voices = tts?.voices ?: return
+    private fun applyBestVoiceForGender(locale: Locale, gender: VoiceGender): Boolean {
+        return try {
+            val voices = tts?.voices ?: return false
+            val online = isNetworkAvailable()
             val matchingVoices = voices.filter { v ->
                 v.locale.language.equals(locale.language, ignoreCase = true) &&
-                    (v.features == null || !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))
+                    (v.features == null || !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) &&
+                    (!v.isNetworkConnectionRequired || online)
             }
-            if (matchingVoices.isEmpty()) return
-
-            fun scoreVoice(v: Voice, isFemaleTarget: Boolean): Int {
-                val name = v.name.lowercase()
-                var score = v.quality * 2 // Weight Android voice quality
-
-                // Heavily penalize legacy compressed GPS navigation voices (afs = Acoustic Fast Synthesis)
-                if (name.contains("afs")) {
-                    score -= 1000
-                }
-
-                // Reward modern neural, network, or high-definition speech synthesis
-                if (name.contains("network") || name.contains("neural") || name.contains("wavenet")) {
-                    score += 400
-                }
-                if (name.contains("jab") || name.contains("sfg") || name.contains("ptd")) {
-                    score += 250
-                }
-
-                if (isFemaleTarget) {
-                    if (name.contains("female") || name.contains("woman") || name.contains("-fem") ||
-                        name.contains("f0") || name.contains("f1") || name.contains("sfg") || name.contains("jab")
-                    ) {
-                        score += 500
-                    }
-                    if (name.contains("male") || name.contains("man") || name.contains("-mal") || name.contains("m0")) {
-                        score -= 800
-                    }
-                } else {
-                    if (name.contains("male") || name.contains("man") || name.contains("-mal") ||
-                        name.contains("m0") || name.contains("m1") || name.contains("ptd") || name.contains("smd")
-                    ) {
-                        score += 500
-                    }
-                    if (name.contains("female") || name.contains("woman") || name.contains("-fem") || name.contains("f0")) {
-                        score -= 800
-                    }
-                }
-                return score
-            }
+            if (matchingVoices.isEmpty()) return false
 
             val chosenVoice: Voice? = when (gender) {
-                VoiceGender.FEMALE -> {
-                    // Pick the highest scoring natural female voice, strictly avoiding afs GPS artifacts
-                    matchingVoices.maxByOrNull { scoreVoice(it, isFemaleTarget = true) }
-                        ?: matchingVoices.firstOrNull { v ->
-                            val n = v.name.lowercase()
-                            !n.contains("afs") && (n.contains("female") || n.contains("woman") || n.contains("-fem"))
-                        }
+                VoiceGender.FEMALE, VoiceGender.MALE -> {
+                    matchingVoices.maxByOrNull { scoreSystemVoice(it, locale, gender, online) }
                         ?: tts?.defaultVoice
                         ?: matchingVoices.firstOrNull()
-                }
-                VoiceGender.MALE -> {
-                    matchingVoices.maxByOrNull { scoreVoice(it, isFemaleTarget = false) }
-                        ?: matchingVoices.firstOrNull { v ->
-                            val n = v.name.lowercase()
-                            !n.contains("afs") && (n.contains("male") || n.contains("man") || n.contains("-mal"))
-                        }
-                        ?: tts?.defaultVoice
-                        ?: matchingVoices.lastOrNull()
                 }
                 VoiceGender.SYSTEM_DEFAULT -> {
                     tts?.defaultVoice ?: matchingVoices.firstOrNull()
@@ -222,14 +295,22 @@ class TextToSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
 
             if (chosenVoice != null) {
                 tts?.voice = chosenVoice
-                Log.d(TAG, "Selected TTS voice: ${chosenVoice.name} (quality: ${chosenVoice.quality}) for gender $gender")
+                Log.d(
+                    TAG,
+                    "Selected TTS voice: ${chosenVoice.name} (quality=${chosenVoice.quality}, locale=${chosenVoice.locale}) for gender=$gender"
+                )
+                isGenderMatchedVoice(chosenVoice, gender)
+            } else {
+                false
             }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to apply voice matching gender $gender", e)
+            false
         }
     }
 
     fun stop() {
+        pendingSpeakRequest = null
         try {
             tts?.stop()
             _isSpeaking.value = false
@@ -241,6 +322,7 @@ class TextToSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
     }
 
     fun shutdown() {
+        pendingSpeakRequest = null
         try {
             tts?.stop()
             tts?.shutdown()

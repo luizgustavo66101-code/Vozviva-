@@ -2,7 +2,6 @@ package com.example.audio
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioTrack
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -57,15 +56,29 @@ class ChatbotVoicePlayer(
         private const val TAG = "ChatbotVoicePlayer"
         private const val WRITE_CHUNK_BYTES = 4096
 
-        internal fun scoreFemaleVoice(voice: Voice): Int {
+        internal fun scoreFemaleVoice(
+            voice: Voice,
+            preferredLocale: Locale = Locale.forLanguageTag("pt-BR"),
+            networkOnline: Boolean = true
+        ): Int {
             val name = voice.name.lowercase()
-            var score = voice.quality * 2
+            var score = voice.quality * 3
 
+            if (voice.isNetworkConnectionRequired && !networkOnline) {
+                score -= 2500
+            }
+            if (preferredLocale.country.isNotBlank()) {
+                if (voice.locale.country.equals(preferredLocale.country, ignoreCase = true)) {
+                    score += 250
+                } else if (voice.locale.country.isNotBlank()) {
+                    score -= 60
+                }
+            }
             if (name.contains("afs")) {
-                score -= 1000
+                score -= 1200
             }
             if (name.contains("network") || name.contains("neural") || name.contains("wavenet")) {
-                score += 400
+                score += if (voice.isNetworkConnectionRequired && !networkOnline) 0 else 400
             }
             if (name.contains("jab") || name.contains("sfg")) {
                 score += 250
@@ -128,6 +141,15 @@ class ChatbotVoicePlayer(
             localTts = TextToSpeech(appContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     isLocalTtsReady = true
+                    try {
+                        localTts?.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                    } catch (_: Throwable) {
+                    }
                     localTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
 
@@ -319,66 +341,11 @@ class ChatbotVoicePlayer(
     }
 
     private suspend fun writePcmToAudioTrack(audio: ProcessedPcmAudio) {
-        val channelMask = AudioFormat.CHANNEL_OUT_MONO
-        val encoding = AudioFormat.ENCODING_PCM_16BIT
-        val minBuf = AudioTrack.getMinBufferSize(audio.sampleRateHz, channelMask, encoding)
-        if (minBuf <= 0) {
-            throw IllegalStateException("AudioTrack.getMinBufferSize failed ($minBuf)")
-        }
-        val bufferSize = (minBuf * 2).coerceAtLeast(8192)
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(audio.sampleRateHz)
-                    .setChannelMask(channelMask)
-                    .setEncoding(encoding)
-                    .build()
-            )
-            .setBufferSizeInBytes(bufferSize)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
-            track.release()
-            throw IllegalStateException("AudioTrack failed to initialize")
-        }
-
-        activeAudioTrack = track
-        try {
-            track.play()
-            val bytes = audio.pcm16Bytes
-            var offset = 0
-            while (offset < bytes.size) {
-                val chunkLen = (bytes.size - offset).coerceAtMost(WRITE_CHUNK_BYTES)
-                val written = runInterruptible(Dispatchers.IO) {
-                    track.write(bytes, offset, chunkLen)
-                }
-                if (written < 0) {
-                    throw IllegalStateException("AudioTrack write failed ($written)")
-                }
-                offset += written
-            }
-            // Allow queued hardware frames to finish playing cleanly while remaining cancellable.
-            val tailDrainMs = ((bufferSize.toLong() * 500L) / (audio.sampleRateHz * 2L)).coerceIn(80L, 450L)
-            kotlinx.coroutines.delay(tailDrainMs)
-        } finally {
-            if (activeAudioTrack === track) {
+        NaturalPcmTrackPlayer.play(audio = audio, speechRate = 1.0f) { track ->
+            if (track != null) {
+                activeAudioTrack = track
+            } else {
                 activeAudioTrack = null
-            }
-            try {
-                track.pause()
-                track.flush()
-            } catch (_: Throwable) {
-            }
-            try {
-                track.release()
-            } catch (_: Throwable) {
             }
         }
     }
@@ -527,13 +494,15 @@ class ChatbotVoicePlayer(
     private fun selectInstalledFemaleVoice(tts: TextToSpeech, locale: Locale): Voice? {
         return try {
             val voices = tts.voices ?: return null
+            val online = isNetworkAvailable()
             val installedInLang = voices.filter { v ->
                 v.locale.language.equals(locale.language, ignoreCase = true) &&
                     (v.features == null || !v.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) &&
+                    (!v.isNetworkConnectionRequired || online) &&
                     !isExplicitlyMaleVoice(v)
             }
             if (installedInLang.isEmpty()) return null
-            installedInLang.maxByOrNull { scoreFemaleVoice(it) }
+            installedInLang.maxByOrNull { scoreFemaleVoice(it, locale, online) }
         } catch (t: Throwable) {
             Log.w(TAG, "Error querying installed TTS voices", t)
             null

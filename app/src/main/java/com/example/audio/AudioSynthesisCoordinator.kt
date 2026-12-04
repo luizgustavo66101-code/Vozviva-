@@ -1,32 +1,66 @@
 package com.example.audio
 
 import android.content.Context
+import android.media.AudioTrack
 import android.util.Log
+import com.example.data.ai.ChatbotNeuralTtsService
+import com.example.data.ai.FirebaseChatbotNeuralTtsService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AudioSynthesisCoordinator(
     private val context: Context,
     private val systemTts: TextToSpeechManager,
-    val sherpaModelManager: SherpaModelManager
+    val sherpaModelManager: SherpaModelManager,
+    private val neuralTtsService: ChatbotNeuralTtsService = FirebaseChatbotNeuralTtsService(),
+    private val isNetworkAvailable: () -> Boolean = { true },
+    private val onBeforeStartNeuralAudio: () -> Boolean = { true },
+    private val onNeuralAudioFinished: () -> Unit = {}
 ) {
 
     companion object {
         private const val TAG = "AudioSynthesisCoordinator"
     }
 
-    private val _ttsEngine = MutableStateFlow(TtsEngine.SYSTEM_DEFAULT)
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+
+    private val _ttsEngine = MutableStateFlow(TtsEngine.NATURAL_NEURAL)
     val ttsEngine: StateFlow<TtsEngine> = _ttsEngine.asStateFlow()
 
     private val _voiceGender = MutableStateFlow(VoiceGender.FEMALE)
     val voiceGender: StateFlow<VoiceGender> = _voiceGender.asStateFlow()
 
-    private val _isSpeaking = MutableStateFlow(false)
-    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+    private val _isNeuralSpeaking = MutableStateFlow(false)
+    val isSpeaking: StateFlow<Boolean> = combine(_isNeuralSpeaking, systemTts.isSpeaking) { neural, system ->
+        neural || system
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = false
+    )
+
+    internal var neuralAudioPlaybackOverride: (
+        suspend (text: String, voiceName: String, audio: ProcessedPcmAudio) -> Unit
+    )? = null
+
+    private var activeNeuralJob: Job? = null
+    private var activeNeuralTrack: AudioTrack? = null
 
     private var speechRate: Float = 1.0f
     private var speechPitch: Float = 1.0f
+    private var selectedModelId: String = "vits-piper-pt_BR-leticia"
 
     fun setVoiceGender(gender: VoiceGender) {
         _voiceGender.value = gender
@@ -49,20 +83,25 @@ class AudioSynthesisCoordinator(
     fun getSpeechRate(): Float = speechRate
     fun getSpeechPitch(): Float = speechPitch
 
-    private var selectedModelId: String = "vits-piper-pt_BR-leticia"
-
     fun setSelectedModelId(modelId: String) {
         selectedModelId = modelId
-        Log.i(TAG, "Selected Sherpa voice model: $modelId")
+        Log.i(TAG, "Selected legacy voice model id: $modelId")
     }
 
     fun getSelectedModelId(): String = selectedModelId
 
+    @Suppress("DEPRECATION")
     fun setTtsEngine(engine: TtsEngine) {
-        _ttsEngine.value = engine
-        Log.i(TAG, "TTS Engine set to: $engine")
+        val normalized = if (engine == TtsEngine.SHERPA_ONNX_VITS) {
+            TtsEngine.NATURAL_NEURAL
+        } else {
+            engine
+        }
+        _ttsEngine.value = normalized
+        Log.i(TAG, "TTS Engine set to: $normalized")
     }
 
+    @Suppress("DEPRECATION")
     fun speak(
         text: String,
         languageCode: String,
@@ -71,37 +110,97 @@ class AudioSynthesisCoordinator(
     ) {
         if (text.isBlank()) return
         val targetGender = explicitGender ?: _voiceGender.value
-        val cleanLang = languageCode.lowercase().take(2)
 
-        when (_ttsEngine.value) {
-            TtsEngine.SHERPA_ONNX_VITS -> {
-                // Find model matching target language and selected gender
-                val model = sherpaModelManager.getModelForLanguageAndGender(cleanLang, targetGender)
+        // Explicit "Padrão do Sistema" persona always uses Android's configured default system voice.
+        if (_ttsEngine.value == TtsEngine.SYSTEM_DEFAULT || targetGender == VoiceGender.SYSTEM_DEFAULT) {
+            stopNeuralOnly()
+            systemTts.speak(text, languageCode, speechRate, speechPitch, targetGender)
+            return
+        }
 
-                if (model != null && model.isDownloaded) {
-                    Log.i(
-                        TAG,
-                        "Synthesizing with Sherpa VITS (${model.speaker}, ${model.gender}) for $cleanLang at rate $speechRate and pitch $speechPitch"
-                    )
-                    systemTts.speak(text, cleanLang, speechRate, speechPitch, targetGender)
-                } else {
-                    val langName = when (cleanLang) {
-                        "pt" -> "Português"
-                        "en" -> "Inglês"
-                        "es" -> "Espanhol"
-                        "fr" -> "Francês"
-                        else -> cleanLang.uppercase()
-                    }
-                    val personaLabel = if (targetGender == VoiceGender.FEMALE) "Helena (Feminina)" else "Lucas (Masculino)"
-                    val msg = "Voz neural $personaLabel para $langName ainda não baixada. Usando voz do sistema."
-                    Log.w(TAG, msg)
-                    onNotice?.invoke(msg)
-                    // Seamless automatic fallback to system TTS with chosen gender tone
-                    systemTts.speak(text, cleanLang, speechRate, speechPitch, targetGender)
-                }
+        // NATURAL_NEURAL (or legacy SHERPA_ONNX_VITS): try Firebase AI Logic Studio voices (Aoede / Charon)
+        // when online, with seamless fallback to the improved Android System TTS when offline/unavailable.
+        val voiceName = when (targetGender) {
+            VoiceGender.MALE -> FirebaseChatbotNeuralTtsService.MALE_VOICE_NAME
+            VoiceGender.FEMALE -> FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME
+            VoiceGender.SYSTEM_DEFAULT -> FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME
+        }
+
+        stop()
+
+        activeNeuralJob = scope.launch {
+            if (!isNetworkAvailable()) {
+                val personaLabel = if (targetGender == VoiceGender.MALE) "Lucas" else "Helena"
+                onNotice?.invoke("Sem conexão — usando voz $personaLabel do aparelho.")
+                systemTts.speak(text, languageCode, speechRate, speechPitch, targetGender)
+                return@launch
             }
 
-            TtsEngine.SYSTEM_DEFAULT -> {
+            try {
+                _isNeuralSpeaking.value = true
+                val result = neuralTtsService.synthesizeSpeech(text, voiceName)
+                val synthesized = result.getOrNull()
+                val processed = if (synthesized != null) {
+                    withContext(Dispatchers.Default) {
+                        ChatbotAudioDspProcessor.processEncodedPayload(
+                            bytes = synthesized.rawBytes,
+                            mimeType = synthesized.mimeType
+                        )
+                    }
+                } else {
+                    null
+                }
+
+                if (processed == null || processed.pcm16Bytes.isEmpty()) {
+                    Log.w(
+                        TAG,
+                        "Natural neural TTS unavailable for $voiceName; falling back to system TTS",
+                        result.exceptionOrNull()
+                    )
+                    _isNeuralSpeaking.value = false
+                    onNotice?.invoke("Voz natural indisponível agora — usando voz do aparelho.")
+                    systemTts.speak(text, languageCode, speechRate, speechPitch, targetGender)
+                    return@launch
+                }
+
+                if (!onBeforeStartNeuralAudio()) {
+                    _isNeuralSpeaking.value = false
+                    return@launch
+                }
+
+                val override = neuralAudioPlaybackOverride
+                if (override != null) {
+                    try {
+                        override(text, voiceName, processed)
+                    } finally {
+                        _isNeuralSpeaking.value = false
+                        onNeuralAudioFinished()
+                    }
+                    return@launch
+                }
+
+                try {
+                    withContext(Dispatchers.IO) {
+                        NaturalPcmTrackPlayer.play(
+                            audio = processed,
+                            speechRate = speechRate
+                        ) { track ->
+                            activeNeuralTrack = track
+                        }
+                    }
+                } finally {
+                    _isNeuralSpeaking.value = false
+                    onNeuralAudioFinished()
+                }
+            } catch (e: CancellationException) {
+                _isNeuralSpeaking.value = false
+                onNeuralAudioFinished()
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Natural neural playback failed; falling back to system TTS", t)
+                _isNeuralSpeaking.value = false
+                onNeuralAudioFinished()
+                onNotice?.invoke("Voz natural indisponível agora — usando voz do aparelho.")
                 systemTts.speak(text, languageCode, speechRate, speechPitch, targetGender)
             }
         }
@@ -110,27 +209,49 @@ class AudioSynthesisCoordinator(
     fun previewPersona(gender: VoiceGender) {
         val sampleText = when (gender) {
             VoiceGender.FEMALE ->
-                "Olá! Eu sou a Helena, sua voz feminina. Meu tom é suave, límpido e agradável para ler suas traduções."
+                "Olá! Eu sou a Helena, sua voz feminina. Meu tom é suave, natural e expressivo para ler suas traduções."
             VoiceGender.MALE ->
-                "Olá! Eu sou o Lucas, sua voz masculina. Meu tom é firme, encorpado e claro para traduzir em tempo real."
+                "Olá! Eu sou o Lucas, sua voz masculina. Meu tom é firme, claro e natural para traduzir em tempo real."
             VoiceGender.SYSTEM_DEFAULT ->
                 "Esta é a voz padrão configurada no seu smartphone Android."
         }
-        speak(sampleText, "pt", explicitGender = gender)
+        speak(sampleText, "pt-BR", explicitGender = gender)
     }
 
     fun previewVoice(model: SherpaVoiceModel) {
         Log.i(TAG, "Playing sample preview for ${model.name} (${model.speaker})")
-        systemTts.speak(model.previewSampleText, model.languageCode, speechRate, speechPitch, model.gender)
+        speak(model.previewSampleText, model.languageCode, explicitGender = model.gender)
+    }
+
+    private fun stopNeuralOnly() {
+        activeNeuralJob?.cancel()
+        activeNeuralJob = null
+        activeNeuralTrack?.let { track ->
+            try {
+                track.pause()
+                track.flush()
+            } catch (_: Throwable) {
+            }
+            try {
+                track.release()
+            } catch (_: Throwable) {
+            }
+        }
+        activeNeuralTrack = null
+        if (_isNeuralSpeaking.value) {
+            _isNeuralSpeaking.value = false
+            onNeuralAudioFinished()
+        }
     }
 
     fun stop() {
+        stopNeuralOnly()
         systemTts.stop()
-        _isSpeaking.value = false
     }
 
     fun shutdown() {
+        stop()
+        scope.cancel()
         systemTts.shutdown()
-        _isSpeaking.value = false
     }
 }

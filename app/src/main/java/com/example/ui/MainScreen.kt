@@ -973,6 +973,8 @@ fun MainScreen(
             },
             onStartNewConversation = { viewModel.startNewChatbotConversation() },
             onSelectConversation = { convId -> viewModel.selectChatbotConversation(convId) },
+            onTogglePinConversation = { convId -> viewModel.togglePinChatbotConversation(convId) },
+            onRenameConversation = { convId, newTitle -> viewModel.renameChatbotConversation(convId, newTitle) },
             onDeleteConversation = { convId -> viewModel.deleteChatbotConversation(convId) },
             onClearConversation = { viewModel.clearChatbotConversation() },
             onSetExpanded = { expanded -> viewModel.setChatbotExpanded(expanded) },

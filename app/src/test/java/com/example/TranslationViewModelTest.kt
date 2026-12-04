@@ -40,6 +40,7 @@ class TranslationViewModelTest {
             com.example.data.local.HistoryAppearancePreferences(app).clear()
             com.example.data.local.LongTextConfirmationPreferences(app).clear()
             com.example.data.local.TranslationNaturalizationPreferences(app).clear()
+            com.example.data.local.VoicePreferences(app).clear()
             val db = com.example.data.local.AppDatabase.getInstance(app)
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
@@ -57,6 +58,8 @@ class TranslationViewModelTest {
         kotlinx.coroutines.runBlocking {
             com.example.data.local.HistoryAppearancePreferences(app).clear()
             com.example.data.local.LongTextConfirmationPreferences(app).clear()
+            com.example.data.local.TranslationNaturalizationPreferences(app).clear()
+            com.example.data.local.VoicePreferences(app).clear()
             val db = com.example.data.local.AppDatabase.getInstance(app)
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
@@ -257,12 +260,12 @@ class TranslationViewModelTest {
     }
 
     @Test
-    fun `ttsEngine defaults to SYSTEM_DEFAULT and can switch to SHERPA_ONNX_VITS`() {
-        assertEquals(com.example.audio.TtsEngine.SYSTEM_DEFAULT, viewModel.uiState.value.ttsEngine)
-        viewModel.setTtsEngine(com.example.audio.TtsEngine.SHERPA_ONNX_VITS)
-        assertEquals(com.example.audio.TtsEngine.SHERPA_ONNX_VITS, viewModel.uiState.value.ttsEngine)
+    fun `ttsEngine defaults to NATURAL_NEURAL and can switch to SYSTEM_DEFAULT`() {
+        assertEquals(com.example.audio.TtsEngine.NATURAL_NEURAL, viewModel.uiState.value.ttsEngine)
         viewModel.setTtsEngine(com.example.audio.TtsEngine.SYSTEM_DEFAULT)
         assertEquals(com.example.audio.TtsEngine.SYSTEM_DEFAULT, viewModel.uiState.value.ttsEngine)
+        viewModel.setTtsEngine(com.example.audio.TtsEngine.NATURAL_NEURAL)
+        assertEquals(com.example.audio.TtsEngine.NATURAL_NEURAL, viewModel.uiState.value.ttsEngine)
     }
 
     @Test
@@ -630,7 +633,8 @@ class TranslationViewModelTest {
             .addMigrations(
                 com.example.data.local.AppDatabase.MIGRATION_2_3,
                 com.example.data.local.AppDatabase.MIGRATION_3_4,
-                com.example.data.local.AppDatabase.MIGRATION_4_5
+                com.example.data.local.AppDatabase.MIGRATION_4_5,
+                com.example.data.local.AppDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -815,7 +819,8 @@ class TranslationViewModelTest {
         )
             .addMigrations(
                 com.example.data.local.AppDatabase.MIGRATION_3_4,
-                com.example.data.local.AppDatabase.MIGRATION_4_5
+                com.example.data.local.AppDatabase.MIGRATION_4_5,
+                com.example.data.local.AppDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -973,5 +978,204 @@ class TranslationViewModelTest {
             thirdVm.uiState.value.isHistoryGlassEnabled
         )
         thirdStore.clear()
+    }
+
+    @Test
+    fun `voice preferences persist engine gender rate pitch and autoSpeak across ViewModel recreation`() = kotlinx.coroutines.runBlocking {
+        val voiceStore = com.example.data.local.VoicePreferences(app)
+        val defaults = voiceStore.voiceSettings.first()
+        assertEquals(com.example.audio.TtsEngine.NATURAL_NEURAL, defaults.ttsEngine)
+        assertEquals(com.example.audio.VoiceGender.FEMALE, defaults.voiceGender)
+        assertEquals(1.0f, defaults.speechRate, 0.01f)
+        assertEquals(1.0f, defaults.speechPitch, 0.01f)
+        assertFalse(defaults.autoSpeakVoiceTranslation)
+
+        viewModel.setTtsEngine(com.example.audio.TtsEngine.SYSTEM_DEFAULT)
+        viewModel.setVoiceGender(com.example.audio.VoiceGender.MALE)
+        viewModel.setSpeechRate(1.3f)
+        viewModel.setSpeechPitch(0.8f)
+        viewModel.toggleAutoSpeakVoiceTranslation()
+
+        val deadline = System.currentTimeMillis() + 4_000L
+        var snap = voiceStore.voiceSettings.first()
+        while (System.currentTimeMillis() < deadline &&
+            (snap.ttsEngine != com.example.audio.TtsEngine.SYSTEM_DEFAULT ||
+                snap.voiceGender != com.example.audio.VoiceGender.MALE ||
+                kotlin.math.abs(snap.speechRate - 1.3f) > 0.02f ||
+                kotlin.math.abs(snap.speechPitch - 0.8f) > 0.02f ||
+                !snap.autoSpeakVoiceTranslation)
+        ) {
+            kotlinx.coroutines.delay(25L)
+            org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            snap = voiceStore.voiceSettings.first()
+        }
+
+        assertEquals(com.example.audio.TtsEngine.SYSTEM_DEFAULT, snap.ttsEngine)
+        assertEquals(com.example.audio.VoiceGender.MALE, snap.voiceGender)
+        assertEquals(1.3f, snap.speechRate, 0.02f)
+        assertEquals(0.8f, snap.speechPitch, 0.02f)
+        assertTrue(snap.autoSpeakVoiceTranslation)
+
+        viewModelStore.clear()
+        val recreatedStore = androidx.lifecycle.ViewModelStore()
+        val recreatedVm = androidx.lifecycle.ViewModelProvider(
+            recreatedStore,
+            androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory(app)
+        )[TranslationViewModel::class.java]
+
+        val restoreDeadline = System.currentTimeMillis() + 4_000L
+        while (System.currentTimeMillis() < restoreDeadline &&
+            (recreatedVm.uiState.value.ttsEngine != com.example.audio.TtsEngine.SYSTEM_DEFAULT ||
+                recreatedVm.uiState.value.voiceGender != com.example.audio.VoiceGender.MALE ||
+                !recreatedVm.uiState.value.autoSpeakVoiceTranslation)
+        ) {
+            kotlinx.coroutines.delay(25L)
+            org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+        }
+
+        val restored = recreatedVm.uiState.value
+        assertEquals(com.example.audio.TtsEngine.SYSTEM_DEFAULT, restored.ttsEngine)
+        assertEquals(com.example.audio.VoiceGender.MALE, restored.voiceGender)
+        assertEquals(1.3f, restored.speechRate, 0.02f)
+        assertEquals(0.8f, restored.speechPitch, 0.02f)
+        assertTrue(restored.autoSpeakVoiceTranslation)
+        recreatedStore.clear()
+    }
+
+    @Test
+    fun `audio coordinator routes NATURAL_NEURAL to Aoede or Charon online and falls back offline`() {
+        val samplePcm = ByteArray(96) { i -> ((i * 7) % 120).toByte() }
+        val requestedVoices = mutableListOf<String>()
+        val playedVoices = mutableListOf<String>()
+        var online = true
+
+        val fakeNeuralTts = object : com.example.data.ai.ChatbotNeuralTtsService {
+            override suspend fun synthesizeFemaleSpeech(spokenText: String): Result<com.example.data.ai.ChatbotSynthesizedAudio> {
+                return synthesizeSpeech(spokenText, com.example.data.ai.FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME)
+            }
+
+            override suspend fun synthesizeSpeech(
+                spokenText: String,
+                voiceName: String
+            ): Result<com.example.data.ai.ChatbotSynthesizedAudio> {
+                requestedVoices.add(voiceName)
+                return Result.success(
+                    com.example.data.ai.ChatbotSynthesizedAudio(
+                        rawBytes = samplePcm,
+                        mimeType = "audio/L16;rate=24000"
+                    )
+                )
+            }
+        }
+
+        val isolatedSystemTts = com.example.audio.TextToSpeechManager(app, isNetworkAvailable = { online })
+        val coordinator = com.example.audio.AudioSynthesisCoordinator(
+            context = app,
+            systemTts = isolatedSystemTts,
+            sherpaModelManager = viewModel.sherpaModelManager,
+            neuralTtsService = fakeNeuralTts,
+            isNetworkAvailable = { online }
+        )
+        coordinator.neuralAudioPlaybackOverride = { _, voiceName, audio ->
+            assertTrue(audio.pcm16Bytes.isNotEmpty())
+            playedVoices.add(voiceName)
+        }
+
+        try {
+            coordinator.setTtsEngine(com.example.audio.TtsEngine.NATURAL_NEURAL)
+            coordinator.setVoiceGender(com.example.audio.VoiceGender.FEMALE)
+            coordinator.speak("Bom dia!", "pt-BR")
+
+            val femaleDeadline = System.currentTimeMillis() + 3_000L
+            while (playedVoices.size < 1 && System.currentTimeMillis() < femaleDeadline) {
+                Thread.sleep(20L)
+                org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            }
+            assertEquals(listOf("Aoede"), requestedVoices)
+            assertEquals(listOf("Aoede"), playedVoices)
+
+            coordinator.setVoiceGender(com.example.audio.VoiceGender.MALE)
+            coordinator.speak("Good morning!", "en-US")
+
+            val maleDeadline = System.currentTimeMillis() + 3_000L
+            while (playedVoices.size < 2 && System.currentTimeMillis() < maleDeadline) {
+                Thread.sleep(20L)
+                org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            }
+            assertEquals(listOf("Aoede", "Charon"), requestedVoices)
+            assertEquals(listOf("Aoede", "Charon"), playedVoices)
+
+            // Offline triggers fallback notice without calling cloud TTS
+            online = false
+            var fallbackNotice: String? = null
+            coordinator.speak("Sem internet agora", "pt-BR") { notice ->
+                fallbackNotice = notice
+            }
+            val offlineDeadline = System.currentTimeMillis() + 3_000L
+            while (fallbackNotice == null && System.currentTimeMillis() < offlineDeadline) {
+                Thread.sleep(20L)
+                org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            }
+            assertNotNull(fallbackNotice)
+            assertEquals(2, requestedVoices.size)
+        } finally {
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
+    fun `system TTS scorer ranks local high quality Brazilian voice above afs and unreachable network voices`() {
+        val ptBr = java.util.Locale.forLanguageTag("pt-BR")
+        val ptPt = java.util.Locale.forLanguageTag("pt-PT")
+
+        val highQualityBrFemale = android.speech.tts.Voice(
+            "pt-br-x-sfg-local",
+            ptBr,
+            android.speech.tts.Voice.QUALITY_VERY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+        val afsLegacyVoice = android.speech.tts.Voice(
+            "pt-br-x-afs",
+            ptBr,
+            android.speech.tts.Voice.QUALITY_NORMAL,
+            android.speech.tts.Voice.LATENCY_LOW,
+            false,
+            emptySet()
+        )
+        val ptPtFemale = android.speech.tts.Voice(
+            "pt-pt-x-fem-local",
+            ptPt,
+            android.speech.tts.Voice.QUALITY_VERY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+        val networkOnlyFemale = android.speech.tts.Voice(
+            "pt-br-x-fem-network",
+            ptBr,
+            android.speech.tts.Voice.QUALITY_VERY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            true,
+            emptySet()
+        )
+
+        val localScore = com.example.audio.TextToSpeechManager.scoreSystemVoice(
+            highQualityBrFemale, ptBr, com.example.audio.VoiceGender.FEMALE, networkOnline = true
+        )
+        val afsScore = com.example.audio.TextToSpeechManager.scoreSystemVoice(
+            afsLegacyVoice, ptBr, com.example.audio.VoiceGender.FEMALE, networkOnline = true
+        )
+        val ptPtScore = com.example.audio.TextToSpeechManager.scoreSystemVoice(
+            ptPtFemale, ptBr, com.example.audio.VoiceGender.FEMALE, networkOnline = true
+        )
+        val offlineNetScore = com.example.audio.TextToSpeechManager.scoreSystemVoice(
+            networkOnlyFemale, ptBr, com.example.audio.VoiceGender.FEMALE, networkOnline = false
+        )
+
+        assertTrue("BR HD female voice must beat legacy afs voice", localScore > afsScore)
+        assertTrue("pt-BR female voice must beat pt-PT voice when pt-BR requested", localScore > ptPtScore)
+        assertTrue("Local offline voice must beat network-required voice when offline", localScore > offlineNetScore)
     }
 }

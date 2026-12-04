@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -114,7 +115,8 @@ class AppDatabaseMigrationAndFilterTest {
                 AppDatabase.MIGRATION_1_2,
                 AppDatabase.MIGRATION_2_3,
                 AppDatabase.MIGRATION_3_4,
-                AppDatabase.MIGRATION_4_5
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -141,6 +143,9 @@ class AppDatabaseMigrationAndFilterTest {
             updateTitleIfFirstUserTurn = true
         )
         assertEquals(1, chatRepo.loadMessages(convId).size)
+        assertFalse(chatRepo.observeConversations().first().first().isPinned)
+        chatRepo.setConversationPinned(convId, true)
+        assertTrue(chatRepo.observeConversations().first().first().isPinned)
 
         migratedDb.close()
     }

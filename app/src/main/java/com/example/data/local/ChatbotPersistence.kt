@@ -19,7 +19,8 @@ data class ChatbotConversationEntity(
     val id: Long = 0L,
     val title: String,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isPinned: Boolean = false
 )
 
 @Entity(
@@ -47,7 +48,8 @@ data class ChatbotMessageEntity(
 data class ChatbotConversationSummary(
     val id: Long,
     val title: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val isPinned: Boolean = false
 )
 
 @Dao
@@ -56,7 +58,7 @@ interface ChatbotDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConversation(conversation: ChatbotConversationEntity): Long
 
-    @Query("SELECT * FROM chatbot_conversations ORDER BY updatedAt DESC, id DESC")
+    @Query("SELECT * FROM chatbot_conversations ORDER BY isPinned DESC, updatedAt DESC, id DESC")
     fun observeConversations(): Flow<List<ChatbotConversationEntity>>
 
     @Query("SELECT * FROM chatbot_conversations ORDER BY updatedAt DESC, id DESC LIMIT 1")
@@ -67,6 +69,12 @@ interface ChatbotDao {
 
     @Query("UPDATE chatbot_conversations SET updatedAt = :updatedAt WHERE id = :conversationId")
     suspend fun touchConversation(conversationId: Long, updatedAt: Long)
+
+    @Query("UPDATE chatbot_conversations SET isPinned = :isPinned WHERE id = :conversationId")
+    suspend fun setConversationPinned(conversationId: Long, isPinned: Boolean)
+
+    @Query("UPDATE chatbot_conversations SET title = :title WHERE id = :conversationId")
+    suspend fun renameConversation(conversationId: Long, title: String)
 
     @Query("DELETE FROM chatbot_conversations WHERE id = :conversationId")
     suspend fun deleteConversation(conversationId: Long)
@@ -104,7 +112,8 @@ class ChatbotHistoryRepository(private val dao: ChatbotDao) {
                 ChatbotConversationSummary(
                     id = it.id,
                     title = it.title,
-                    updatedAt = it.updatedAt
+                    updatedAt = it.updatedAt,
+                    isPinned = it.isPinned
                 )
             }
         }
@@ -184,6 +193,16 @@ class ChatbotHistoryRepository(private val dao: ChatbotDao) {
 
     suspend fun deleteMessage(messageId: String) {
         dao.deleteMessageById(messageId)
+    }
+
+    suspend fun setConversationPinned(conversationId: Long, isPinned: Boolean) {
+        dao.setConversationPinned(conversationId, isPinned)
+    }
+
+    suspend fun renameConversation(conversationId: Long, newTitle: String) {
+        val clean = newTitle.trim().take(80)
+        if (clean.isBlank()) return
+        dao.renameConversation(conversationId, clean)
     }
 
     suspend fun deleteConversation(conversationId: Long) {

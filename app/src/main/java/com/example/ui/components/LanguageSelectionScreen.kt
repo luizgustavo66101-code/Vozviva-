@@ -120,7 +120,7 @@ fun LanguageSelectionScreen(
             .fillMaxSize()
             .testTag("language_selection_screen"),
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(
                 modifier = Modifier
@@ -131,6 +131,11 @@ fun LanguageSelectionScreen(
                                 Color(0xFF161C26),
                                 Color(0xFF10141C)
                             )
+                        )
+                    )
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Top + WindowInsetsSides.Horizontal
                         )
                     )
                     .padding(horizontal = 16.dp, vertical = 10.dp)
@@ -241,7 +246,6 @@ fun LanguageSelectionScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
@@ -251,10 +255,19 @@ fun LanguageSelectionScreen(
                         )
                     )
                 )
+                .padding(innerPadding)
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing
+                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                        .exclude(WindowInsets.ime)
+                )
         ) {
             LazyColumn(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxHeight()
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
                     .padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -501,7 +514,10 @@ private fun LanguageGroupCard(
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                             fontSize = 16.sp
-                        )
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Surface(
@@ -515,6 +531,7 @@ private fun LanguageGroupCard(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp
                             ),
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
                         )
                     }
@@ -646,14 +663,18 @@ private fun LanguageGroupCard(
                                             color = Color.White,
                                             fontWeight = if (isVariantSelected) FontWeight.Bold else FontWeight.Medium,
                                             fontSize = 14.sp
-                                        )
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${variant.nativeName} • ${variant.code.uppercase()}",
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             color = Color.White.copy(alpha = 0.5f),
                                             fontSize = 11.5.sp
-                                        )
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -736,7 +757,8 @@ private fun LanguageListItem(
                             fontSize = 15.sp
                         ),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Surface(
@@ -750,6 +772,7 @@ private fun LanguageListItem(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.5.sp
                             ),
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                         )
                     }

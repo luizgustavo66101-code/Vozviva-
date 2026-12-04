@@ -3,6 +3,8 @@ package com.example.data.api
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
+import com.example.data.mlkit.BilateralLanguageResolver
+import com.example.data.model.AvailableLanguages
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +21,7 @@ interface GeminiLiveListener {
     fun onDisconnected(reason: String)
     fun onAudioChunkReceived(pcmBytes: ByteArray)
     fun onTextReceived(text: String)
+    fun onInputTranscriptionReceived(text: String) {}
     fun onTurnCompleted()
     fun onInterrupted()
     fun onError(errorMessage: String)
@@ -33,9 +36,69 @@ class GeminiLiveWebSocketClient {
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent"
         private const val MODEL_NAME = "models/gemini-2.0-flash-exp"
         private const val MAX_OUTBOUND_QUEUE_BYTES = 128L * 1024L
+    }
 
-        private const val SYSTEM_PROMPT =
-            "Você é um intérprete simultâneo profissional. Seu único dever é traduzir fielmente em tempo real tudo o que você ouvir para o Português do Brasil em áudio. Nunca converse com o falante, não responda perguntas, não explique nada e não adicione notas. Se a fala que você ouvir já for em Português, mantenha silêncio estrito e não emita áudio."
+    @Volatile
+    var configuredForeignLanguageCode: String = BilateralLanguageResolver.DEFAULT_FOREIGN_LANGUAGE
+        private set
+
+    @Volatile
+    var configuredPortugueseLanguageCode: String = BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE
+        private set
+
+    fun buildBilateralSystemInstruction(
+        foreignLanguageCode: String = configuredForeignLanguageCode,
+        portugueseLanguageCode: String = configuredPortugueseLanguageCode
+    ): String {
+        val foreignInfo = AvailableLanguages.find(
+            foreignLanguageCode.takeIf { !BilateralLanguageResolver.isPortuguese(it) }
+                ?: BilateralLanguageResolver.DEFAULT_FOREIGN_LANGUAGE
+        )
+        val ptInfo = AvailableLanguages.find(
+            portugueseLanguageCode.takeIf { BilateralLanguageResolver.isPortuguese(it) }
+                ?: BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE
+        )
+        return "Você é um intérprete simultâneo bilateral profissional. " +
+            "Sua única função é traduzir falas em tempo real em áudio com naturalidade e fidelidade:\n" +
+            "1. Quando ouvir Português (${ptInfo.nativeName} / ${ptInfo.code}), traduza imediatamente em áudio para ${foreignInfo.displayName} (${foreignInfo.nativeName} / ${foreignInfo.code}).\n" +
+            "2. Quando ouvir ${foreignInfo.displayName} (${foreignInfo.code}) ou qualquer outro idioma diferente de Português, traduza imediatamente em áudio para ${ptInfo.nativeName} (${ptInfo.code}).\n" +
+            "Preserve o tom, a intenção e o contexto natural da conversa. Nunca responda ao falante, não explique, não comente e não adicione notas."
+    }
+
+    fun configureBilateralLanguages(
+        foreignLanguageCode: String,
+        portugueseLanguageCode: String = BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE,
+        reconnectIfNeeded: Boolean = false
+    ) {
+        val nextForeign = if (!BilateralLanguageResolver.isPortuguese(foreignLanguageCode) &&
+            BilateralLanguageResolver.isSupported(foreignLanguageCode)
+        ) {
+            AvailableLanguages.find(foreignLanguageCode).code
+        } else {
+            configuredForeignLanguageCode
+        }
+        val nextPt = if (BilateralLanguageResolver.isPortuguese(portugueseLanguageCode) &&
+            BilateralLanguageResolver.isSupported(portugueseLanguageCode)
+        ) {
+            AvailableLanguages.find(portugueseLanguageCode).code
+        } else {
+            configuredPortugueseLanguageCode
+        }
+
+        val foreignBaseChanged = BilateralLanguageResolver.normalizeBaseCode(nextForeign) !=
+            BilateralLanguageResolver.normalizeBaseCode(configuredForeignLanguageCode)
+        val ptChanged = !nextPt.equals(configuredPortugueseLanguageCode, ignoreCase = true)
+
+        configuredForeignLanguageCode = nextForeign
+        configuredPortugueseLanguageCode = nextPt
+
+        if (reconnectIfNeeded && (foreignBaseChanged || ptChanged) &&
+            _isConnected.value && hasValidApiKey && webSocket != null
+        ) {
+            Log.d(TAG, "Reconnecting Gemini Live session to apply bilateral languages ($nextPt <-> $nextForeign)")
+            disconnect()
+            connect()
+        }
     }
 
     private val okHttpClient = OkHttpClient.Builder()
@@ -147,35 +210,40 @@ class GeminiLiveWebSocketClient {
         return raw.replace(Regex("([?&]key=)[^&\\s]+", RegexOption.IGNORE_CASE), "$1[REDACTED]")
     }
 
-    private fun sendSetupMessage() {
-        try {
-            val setupJson = JSONObject().apply {
-                put("setup", JSONObject().apply {
-                    put("model", MODEL_NAME)
-                    put("generationConfig", JSONObject().apply {
-                        put("responseModalities", JSONArray().apply {
-                            put("AUDIO")
-                        })
-                        put("speechConfig", JSONObject().apply {
-                            put("voiceConfig", JSONObject().apply {
-                                put("prebuiltVoiceConfig", JSONObject().apply {
-                                    put("voiceName", "Aoede")
-                                })
-                            })
-                        })
+    internal fun buildSetupPayloadJson(): JSONObject {
+        return JSONObject().apply {
+            put("setup", JSONObject().apply {
+                put("model", MODEL_NAME)
+                put("generationConfig", JSONObject().apply {
+                    put("responseModalities", JSONArray().apply {
+                        put("AUDIO")
                     })
-                    put("systemInstruction", JSONObject().apply {
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("text", SYSTEM_PROMPT)
+                    put("speechConfig", JSONObject().apply {
+                        put("voiceConfig", JSONObject().apply {
+                            put("prebuiltVoiceConfig", JSONObject().apply {
+                                put("voiceName", "Aoede")
                             })
                         })
                     })
                 })
-            }
+                put("inputAudioTranscription", JSONObject())
+                put("outputAudioTranscription", JSONObject())
+                put("systemInstruction", JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("text", buildBilateralSystemInstruction())
+                        })
+                    })
+                })
+            })
+        }
+    }
 
+    private fun sendSetupMessage() {
+        try {
+            val setupJson = buildSetupPayloadJson()
             webSocket?.send(setupJson.toString())
-            Log.d(TAG, "Setup message sent to Gemini Live")
+            Log.d(TAG, "Bilateral setup message sent to Gemini Live ($configuredPortugueseLanguageCode <-> $configuredForeignLanguageCode)")
         } catch (e: Exception) {
             Log.e(TAG, "Error building setup message: ${e.message}", e)
         }
@@ -223,7 +291,7 @@ class GeminiLiveWebSocketClient {
         }
     }
 
-    private fun handleServerMessage(jsonString: String) {
+    internal fun handleServerMessage(jsonString: String) {
         try {
             val root = JSONObject(jsonString)
 
@@ -248,6 +316,24 @@ class GeminiLiveWebSocketClient {
                     }
                 }
 
+                // Spoken input transcription (allows live UI display + bilateral foreign language detection)
+                val inputTranscription = serverContent.optJSONObject("inputTranscription")
+                val inputText = inputTranscription?.optString("text").orEmpty()
+                if (inputText.isNotEmpty()) {
+                    scope.launch(Dispatchers.Main) {
+                        listener?.onInputTranscriptionReceived(inputText)
+                    }
+                }
+
+                // Spoken output transcription (translated speech transcript)
+                val outputTranscription = serverContent.optJSONObject("outputTranscription")
+                val outputTranscriptionText = outputTranscription?.optString("text").orEmpty()
+                if (outputTranscriptionText.isNotEmpty()) {
+                    scope.launch(Dispatchers.Main) {
+                        listener?.onTextReceived(outputTranscriptionText)
+                    }
+                }
+
                 if (serverContent.has("modelTurn")) {
                     val modelTurn = serverContent.getJSONObject("modelTurn")
                     val parts = modelTurn.optJSONArray("parts")
@@ -267,8 +353,8 @@ class GeminiLiveWebSocketClient {
                                 }
                             }
 
-                            // Text transcription chunk if provided
-                            if (part.has("text")) {
+                            // Text transcription chunk if provided and not already delivered by outputTranscription
+                            if (part.has("text") && outputTranscriptionText.isEmpty()) {
                                 val textChunk = part.optString("text")
                                 if (textChunk.isNotEmpty()) {
                                     scope.launch(Dispatchers.Main) {

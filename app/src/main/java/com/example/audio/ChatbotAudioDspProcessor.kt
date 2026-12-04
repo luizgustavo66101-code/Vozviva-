@@ -181,7 +181,7 @@ object ChatbotAudioDspProcessor {
             if (a > peak) peak = a
         }
 
-        val gain = if (peak > 0.02f) {
+        val gain = if (peak > 0.045f) {
             (TARGET_PEAK / peak).coerceIn(0.5f, 4.5f)
         } else {
             1.0f

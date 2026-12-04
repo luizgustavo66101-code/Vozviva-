@@ -21,6 +21,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.HistoryAppearancePreferences
 import com.example.data.local.LongTextConfirmationPreferences
 import com.example.data.local.TranslationNaturalizationPreferences
+import com.example.data.local.VoicePreferences
 import com.example.data.model.VoiceEngine
 import com.example.ui.TranslationViewModel
 import com.example.ui.components.SimpleSettingsBottomSheet
@@ -55,6 +56,7 @@ class SettingsRedesignTest {
             HistoryAppearancePreferences(app).clear()
             LongTextConfirmationPreferences(app).clear()
             TranslationNaturalizationPreferences(app).clear()
+            VoicePreferences(app).clear()
             val db = AppDatabase.getInstance(app)
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
@@ -73,6 +75,7 @@ class SettingsRedesignTest {
             HistoryAppearancePreferences(app).clear()
             LongTextConfirmationPreferences(app).clear()
             TranslationNaturalizationPreferences(app).clear()
+            VoicePreferences(app).clear()
             val db = AppDatabase.getInstance(app)
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
@@ -145,13 +148,20 @@ class SettingsRedesignTest {
             .performScrollTo()
             .assertIsDisplayed()
 
-        composeTestRule.onNodeWithText("Vozes Neurais VITS (Sherpa-onnx)")
-            .performScrollTo()
-            .performClick()
-        assertEquals(TtsEngine.SHERPA_ONNX_VITS, viewModel.uiState.value.ttsEngine)
-        composeTestRule.onNodeWithText("Modelos Neurais Disponíveis")
+        composeTestRule.onNodeWithTag("tts_engine_natural_option")
             .performScrollTo()
             .assertIsDisplayed()
+        assertEquals(TtsEngine.NATURAL_NEURAL, viewModel.uiState.value.ttsEngine)
+
+        composeTestRule.onNodeWithTag("tts_engine_system_option")
+            .performScrollTo()
+            .performClick()
+        assertEquals(TtsEngine.SYSTEM_DEFAULT, viewModel.uiState.value.ttsEngine)
+
+        composeTestRule.onNodeWithTag("tts_engine_natural_option")
+            .performScrollTo()
+            .performClick()
+        assertEquals(TtsEngine.NATURAL_NEURAL, viewModel.uiState.value.ttsEngine)
 
         // Group 3: Connection & Diagnostics
         composeTestRule.onNodeWithTag("api_key_input")
