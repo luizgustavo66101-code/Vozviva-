@@ -172,14 +172,28 @@ object AvailableLanguages {
         SupportedLanguage("cy", "Galês", "Cymraeg", "🏴󠁧󠁢󠁷󠁬󠁳󠁿", countryName = "País de Gales")
     )
 
+    const val AUTO_DETECT_LANGUAGE_CODE = "auto"
+
+    val AutoDetectLanguage = SupportedLanguage(
+        code = AUTO_DETECT_LANGUAGE_CODE,
+        displayName = "Detectar idioma",
+        nativeName = "Detecção automática",
+        flagEmoji = "🌐",
+        baseCode = "AUTO"
+    )
+
     val popularList: List<SupportedLanguage> = list.filter { it.isPopular }
 
     val alphabeticalList: List<SupportedLanguage> = list.sortedBy { it.displayName }
 
-    fun find(code: String): SupportedLanguage =
-        list.find { it.code.equals(code, ignoreCase = true) }
+    fun find(code: String): SupportedLanguage {
+        if (code.equals(AUTO_DETECT_LANGUAGE_CODE, ignoreCase = true)) {
+            return AutoDetectLanguage
+        }
+        return list.find { it.code.equals(code, ignoreCase = true) }
             ?: list.find { it.baseCode.equals(code.substringBefore('-'), ignoreCase = true) }
             ?: SupportedLanguage(code, code.uppercase(), code.uppercase(), "🌐")
+    }
 }
 
 enum class ChatInputOrigin {
@@ -195,6 +209,7 @@ data class TextTranslationState(
     val translatedText: String = "",
     val sourceLanguage: String = "pt-BR",
     val targetLanguage: String = "en-US",
+    val detectedSourceLanguage: String? = null,
     val isDownloadingModel: Boolean = false,
     val isModelReady: Boolean = false,
     val isTranslating: Boolean = false,

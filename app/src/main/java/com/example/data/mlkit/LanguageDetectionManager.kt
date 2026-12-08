@@ -70,7 +70,8 @@ class LanguageDetectionManager {
 
     suspend fun identifyLanguage(
         text: String,
-        recognizerHintTag: String? = null
+        recognizerHintTag: String? = null,
+        preferredLanguages: Set<String> = emptySet()
     ): String? {
         val cleanText = text.trim()
         val letterCount = cleanText.count { it.isLetter() }
@@ -94,7 +95,8 @@ class LanguageDetectionManager {
                 cleanText = cleanText,
                 letterCount = letterCount,
                 candidates = supportedCandidates,
-                recognizerHintTag = recognizerHintTag
+                recognizerHintTag = recognizerHintTag,
+                preferredLanguages = preferredLanguages
             )
             if (picked != null) {
                 return picked
@@ -116,13 +118,20 @@ class LanguageDetectionManager {
         cleanText: String,
         letterCount: Int,
         candidates: List<IdentifiedLanguage>,
-        recognizerHintTag: String?
+        recognizerHintTag: String?,
+        preferredLanguages: Set<String> = emptySet()
     ): String? {
         if (candidates.isEmpty()) return null
         val top = candidates.first()
         val topBase = BilateralLanguageResolver.normalizeBaseCode(top.languageTag)
         val hintBase = recognizerHintTag?.takeIf { it.isNotBlank() }
             ?.let { BilateralLanguageResolver.normalizeBaseCode(it) }
+        val preferredBaseCodes = preferredLanguages
+            .mapNotNull { tag ->
+                tag.takeIf { it.isNotBlank() && !BilateralLanguageResolver.isAutoDetect(it) }
+                    ?.let { BilateralLanguageResolver.normalizeBaseCode(it) }
+            }
+            .toSet()
 
         // Disambiguate closely scored Portuguese vs Spanish/Galician short phrases using PT orthography.
         val ptCandidate = candidates.firstOrNull {
@@ -144,9 +153,35 @@ class LanguageDetectionManager {
             }
         }
 
+        // Bias close Latin-script ties toward an active conversation pair candidate.
+        if (preferredBaseCodes.isNotEmpty() &&
+            !containsDistinctNonLatinScript(cleanText) &&
+            topBase !in preferredBaseCodes
+        ) {
+            val preferredCandidate = candidates
+                .filter { BilateralLanguageResolver.normalizeBaseCode(it.languageTag) in preferredBaseCodes }
+                .maxByOrNull { it.confidence }
+            if (preferredCandidate != null) {
+                val preferredBase = BilateralLanguageResolver.normalizeBaseCode(preferredCandidate.languageTag)
+                val confidenceGap = top.confidence - preferredCandidate.confidence
+                val maxAllowedGap = when {
+                    hintBase == preferredBase -> 0.24f
+                    letterCount < 20 -> 0.22f
+                    else -> 0.16f
+                }
+                if (preferredCandidate.confidence >= 0.36f && confidenceGap <= maxAllowedGap) {
+                    return preferredCandidate.languageTag
+                }
+            }
+        }
+
+        val matchesPreferred = topBase in preferredBaseCodes
         val requiredThreshold = when {
             containsDistinctNonLatinScript(cleanText) -> DISTINCT_SCRIPT_CONFIDENCE_THRESHOLD
             hintBase != null && hintBase == topBase -> 0.40f
+            matchesPreferred && hintBase == topBase -> 0.38f
+            matchesPreferred && letterCount < SHORT_TEXT_LETTER_THRESHOLD -> 0.46f
+            matchesPreferred -> 0.42f
             letterCount < SHORT_TEXT_LETTER_THRESHOLD -> SHORT_TEXT_CONFIDENCE_THRESHOLD
             else -> BASE_CONFIDENCE_THRESHOLD
         }

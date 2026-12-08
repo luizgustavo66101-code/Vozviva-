@@ -92,7 +92,7 @@ fun MicPermissionErrorDialog(
                     text = if (isPermanentlyDenied) {
                         "O acesso ao microfone foi desativado nas preferências do sistema. Para que o tradutor simultâneo consiga ouvir e interpretar sua voz em tempo real, por favor ative a permissão nas Configurações do aparelho."
                     } else {
-                        "O V Fluent Voice precisa do microfone exclusivamente para capturar sua fala e traduzi-la em tempo real para o português. Sem essa permissão, a tradução por voz não pode funcionar."
+                        "O VozViva precisa do microfone exclusivamente para capturar sua fala e traduzi-la em tempo real para o português. Sem essa permissão, a tradução por voz não pode funcionar."
                     },
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = 14.sp,

@@ -17,12 +17,14 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import com.example.data.dictionary.DictionaryPhraseItem
 import com.example.data.dictionary.PhraseCategory
 import com.example.data.model.TranslationItem
 import com.example.ui.PronunciationStatus
 import com.example.ui.components.BottomFadingEdgeVisibleKey
 import com.example.ui.components.HistoryBottomSheet
+import com.example.ui.components.HistoryCardScrollableKey
 import com.example.ui.components.HistoryGlassActiveKey
 import com.example.ui.components.HistoryItemAlphaKey
 import com.example.ui.components.HistoryItemTranslationYKey
@@ -1060,5 +1062,74 @@ class HistoryBottomSheetTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("history_filter_saved").assertIsSelected()
+    }
+
+    @Test
+    fun `short history card keeps compact natural height while long translation caps card height and scrolls internally`() {
+        val longParagraphTranslated = (1..14).joinToString("\n") { index ->
+            "Sentence $index explaining a detailed travel itinerary through São Paulo."
+        }
+        val longParagraphOriginal = (1..10).joinToString("\n") { index ->
+            "Frase original $index detalhando o roteiro completo da viagem pelo Brasil."
+        }
+        val shortItem = TranslationItem(
+            databaseId = 701L,
+            originalText = "Bom dia!",
+            translatedText = "Good morning!",
+            pronunciation = "gud mór-nin",
+            sourceLanguage = "pt-BR",
+            targetLanguage = "en-US"
+        )
+        val longItem = TranslationItem(
+            databaseId = 702L,
+            originalText = longParagraphOriginal,
+            translatedText = longParagraphTranslated,
+            pronunciation = "sén-têns uân... end of long pronunciation marker",
+            sourceLanguage = "pt-BR",
+            targetLanguage = "en-US"
+        )
+
+        var spokenText = ""
+        composeTestRule.setContent {
+            VozVivaTheme {
+                HistoryBottomSheet(
+                    history = listOf(shortItem, longItem),
+                    onDismiss = {},
+                    onClearHistory = {},
+                    onSpeakItem = { text, _ -> spokenText = text }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Short card stays naturally sized without internal scroll
+        val shortScrollNode = composeTestRule.onNodeWithTag("history_card_scroll_701")
+        shortScrollNode.assert(SemanticsMatcher.expectValue(HistoryCardScrollableKey, false))
+        val shortBounds = shortScrollNode.getUnclippedBoundsInRoot()
+        val shortHeightDp = shortBounds.bottom.value - shortBounds.top.value
+        assertTrue("Short card text height ($shortHeightDp dp) should stay compact", shortHeightDp < 150f)
+
+        // Long card caps text area height (<= 210dp) and enables internal vertical scroll
+        val longScrollNode = composeTestRule.onNodeWithTag("history_card_scroll_702")
+        longScrollNode.assert(SemanticsMatcher.expectValue(HistoryCardScrollableKey, true))
+        val longBounds = longScrollNode.getUnclippedBoundsInRoot()
+        val longHeightDp = longBounds.bottom.value - longBounds.top.value
+        assertTrue(
+            "Long card text area ($longHeightDp dp) must be capped near 210dp without blowing up card height",
+            longHeightDp in 195f..212f
+        )
+
+        // Top bar and speaker CTA remain visible and clickable on the capped long card
+        composeTestRule.onNodeWithTag("history_card_top_bar_702").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("history_speak_702").assertIsDisplayed().performClick()
+        assertEquals(longParagraphTranslated, spokenText)
+
+        // Internal vertical swipe reveals pronunciation at the end of the long card
+        longScrollNode.performTouchInput {
+            swipeUp()
+            swipeUp()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("history_pronunciation_text_702").assertIsDisplayed()
     }
 }

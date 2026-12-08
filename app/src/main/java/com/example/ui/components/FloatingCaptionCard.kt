@@ -98,6 +98,7 @@ fun FloatingCaptionCard(
         label = "card_swap_rotation"
     )
 
+    val isActivelySpeaking = status == TranslationStatus.LISTENING
     val isVoiceActive = status == TranslationStatus.CONNECTING ||
         status == TranslationStatus.LISTENING ||
         status == TranslationStatus.TRANSLATING ||
@@ -209,10 +210,11 @@ fun FloatingCaptionCard(
                 }
             }
 
-            // Center Horizontal Divider with Bidirectional Swap Button
+            // Center Horizontal Divider with Bidirectional Swap Button (fades out while actively speaking)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(48.dp)
                     .padding(vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -221,36 +223,42 @@ fun FloatingCaptionCard(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("voice_swap_languages_button")
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            rotated = !rotated
-                            onSwapLanguages()
-                        },
-                    contentAlignment = Alignment.Center
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isActivelySpeaking,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(140))
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                        ),
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.size(36.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("voice_swap_languages_button")
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) {
+                                rotated = !rotated
+                                onSwapLanguages()
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.SwapHoriz,
-                                contentDescription = "Inverter idiomas da voz",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .rotate(rotationAngle)
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                            ),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = "Inverter idiomas da voz",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .rotate(rotationAngle)
+                                )
+                            }
                         }
                     }
                 }
@@ -276,81 +284,92 @@ fun FloatingCaptionCard(
                 )
 
                 val hasTranslation = translatedText.isNotBlank()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    // TTS Speaker button
-                    IconButton(
-                        onClick = {
-                            if (isSpeakingTts) {
-                                onStopSpeaking()
-                            } else {
-                                onSpeakTranslation()
+                Box(
+                    modifier = Modifier.height(38.dp),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isActivelySpeaking,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(140))
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // TTS Speaker button
+                            IconButton(
+                                onClick = {
+                                    if (isSpeakingTts) {
+                                        onStopSpeaking()
+                                    } else {
+                                        onSpeakTranslation()
+                                    }
+                                },
+                                enabled = hasTranslation,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("speak_translation_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isSpeakingTts) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = if (isSpeakingTts) "Parar leitura" else "Ouvir tradução",
+                                    tint = when {
+                                        !hasTranslation -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                                        isSpeakingTts -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
-                        },
-                        enabled = hasTranslation,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("speak_translation_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isSpeakingTts) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = if (isSpeakingTts) "Parar leitura" else "Ouvir tradução",
-                            tint = when {
-                                !hasTranslation -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-                                isSpeakingTts -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
-                            },
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
 
-                    // Copy action button
-                    IconButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clip = ClipData.newPlainText("Tradução", translatedText)
-                            clipboard.setPrimaryClip(clip)
-                            Toast.makeText(context, "Tradução copiada!", Toast.LENGTH_SHORT).show()
-                        },
-                        enabled = hasTranslation,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("copy_translation_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
-                            contentDescription = "Copiar tradução",
-                            tint = MaterialTheme.colorScheme.onSurface.copy(
-                                alpha = if (hasTranslation) 0.65f else 0.28f
-                            ),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                            // Copy action button
+                            IconButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val clip = ClipData.newPlainText("Tradução", translatedText)
+                                    clipboard.setPrimaryClip(clip)
+                                    Toast.makeText(context, "Tradução copiada!", Toast.LENGTH_SHORT).show()
+                                },
+                                enabled = hasTranslation,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("copy_translation_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Copiar tradução",
+                                    tint = MaterialTheme.colorScheme.onSurface.copy(
+                                        alpha = if (hasTranslation) 0.65f else 0.28f
+                                    ),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
 
-                    // Save translation button
-                    IconButton(
-                        onClick = {
-                            onSaveTranslation()
-                            Toast.makeText(
-                                context,
-                                if (isSaved) "Tradução salva!" else "Salvo no histórico permanente!",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        },
-                        enabled = hasTranslation,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("btn_save_voice_translation")
-                    ) {
-                        Icon(
-                            imageVector = if (isSaved) Icons.Default.Star else Icons.Outlined.StarOutline,
-                            contentDescription = if (isSaved) "Tradução salva" else "Salvar tradução",
-                            tint = when {
-                                !hasTranslation -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-                                isSaved -> Color(0xFFFFD60A)
-                                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                            },
-                            modifier = Modifier.size(20.dp)
-                        )
+                            // Save translation button
+                            IconButton(
+                                onClick = {
+                                    onSaveTranslation()
+                                    Toast.makeText(
+                                        context,
+                                        if (isSaved) "Tradução salva!" else "Salvo no histórico permanente!",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                enabled = hasTranslation,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("btn_save_voice_translation")
+                            ) {
+                                Icon(
+                                    imageVector = if (isSaved) Icons.Default.Star else Icons.Outlined.StarOutline,
+                                    contentDescription = if (isSaved) "Tradução salva" else "Salvar tradução",
+                                    tint = when {
+                                        !hasTranslation -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
+                                        isSaved -> Color(0xFFFFD60A)
+                                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                    },
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -411,6 +430,7 @@ fun FloatingCaptionCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
                     .padding(top = 2.dp),
                 horizontalArrangement = if (isModelDownloading) Arrangement.SpaceBetween else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
@@ -437,25 +457,36 @@ fun FloatingCaptionCard(
                     }
                 }
 
-                TextButton(
-                    onClick = onOpenHistory,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                Box(
+                    modifier = Modifier.height(48.dp),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.History,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Ver Histórico",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium
-                        )
-                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isActivelySpeaking,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(140))
+                    ) {
+                        TextButton(
+                            onClick = onOpenHistory,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Ver Histórico",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }

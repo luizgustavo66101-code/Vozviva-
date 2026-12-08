@@ -27,6 +27,15 @@ interface TranslationDao {
     @Query("SELECT * FROM translations WHERE pronunciation IS NULL OR TRIM(pronunciation) = '' ORDER BY isSaved DESC, timestamp DESC")
     suspend fun getTranslationsWithoutPronunciation(): List<TranslationEntity>
 
+    @Query("SELECT * FROM translations ORDER BY isSaved DESC, timestamp DESC")
+    suspend fun getAllTranslationsOnce(): List<TranslationEntity>
+
+    @Query("SELECT * FROM translations WHERE isSaved = 1 ORDER BY timestamp DESC")
+    suspend fun getSavedTranslationsOnce(): List<TranslationEntity>
+
+    @Query("SELECT * FROM translations WHERE id = :id LIMIT 1")
+    suspend fun getByIdOnce(id: Long): TranslationEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTranslation(item: TranslationEntity): Long
 
@@ -35,6 +44,14 @@ interface TranslationDao {
 
     @Query("UPDATE translations SET pronunciation = :pronunciation WHERE id = :id")
     suspend fun updatePronunciation(id: Long, pronunciation: String)
+
+    @Query("UPDATE translations SET pronunciation = :pronunciation, detectedLanguage = :detectedLanguage, isSaved = :isSaved WHERE id = :id")
+    suspend fun updateCloudSyncedFields(
+        id: Long,
+        pronunciation: String?,
+        detectedLanguage: String,
+        isSaved: Boolean
+    )
 
     @Query("DELETE FROM translations WHERE isSaved = 0 AND timestamp < :cutoffTimestampMs")
     suspend fun deleteExpiredUnsavedTranslations(cutoffTimestampMs: Long)

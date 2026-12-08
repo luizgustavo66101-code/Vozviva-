@@ -78,7 +78,7 @@ class HistoryGlassIntegrationTest {
     }
 
     @Test
-    fun `settings places Glass toggle at top, starts off, toggles silently, and persists`() {
+    fun `settings places Glass toggle under Traducao e Interface, starts off, toggles silently, and persists`() {
         composeTestRule.setContent {
             VozVivaTheme {
                 SimpleSettingsBottomSheet(
@@ -89,17 +89,19 @@ class HistoryGlassIntegrationTest {
         }
         composeTestRule.waitForIdle()
 
-        val glassCard = composeTestRule.onNodeWithTag("settings_history_glass_card")
+        val voiceSection = composeTestRule.onNodeWithTag("settings_voice_selection_card")
             .assertIsDisplayed()
-        val voiceEngineHeader = composeTestRule.onNodeWithText("Motor de Reconhecimento e Tradução")
+        val glassCard = composeTestRule.onNodeWithTag("settings_history_glass_card")
+            .performScrollTo()
             .assertIsDisplayed()
 
         assertTrue(
-            "History Glass toggle card must appear at the top of Ajustes above Voice Engine card",
-            glassCard.getUnclippedBoundsInRoot().top < voiceEngineHeader.getUnclippedBoundsInRoot().top
+            "History Glass toggle row must appear below Voice selection in Tradução e Interface",
+            voiceSection.getUnclippedBoundsInRoot().top < glassCard.getUnclippedBoundsInRoot().top
         )
 
         val glassSwitch = composeTestRule.onNodeWithTag("settings_history_glass_switch")
+            .performScrollTo()
         glassSwitch.assertIsOff()
         assertFalse(viewModel.uiState.value.isHistoryGlassEnabled)
 
@@ -178,13 +180,14 @@ class HistoryGlassIntegrationTest {
         composeTestRule.onNodeWithTag("simple_settings_bottom_sheet")
             .assert(SemanticsMatcher.keyNotDefined(HistoryGlassActiveKey))
         composeTestRule.onNodeWithTag("settings_history_glass_switch")
+            .performScrollTo()
             .assertIsOff()
             .performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_history_glass_switch").assertIsOn()
 
         // Close Ajustes
-        composeTestRule.onNodeWithText("Concluído").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_close_button").performClick()
         composeTestRule.waitForIdle()
 
         // MainScreen remains untouched by Glass

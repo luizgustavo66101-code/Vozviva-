@@ -76,6 +76,20 @@ interface ChatbotDao {
     @Query("UPDATE chatbot_conversations SET title = :title WHERE id = :conversationId")
     suspend fun renameConversation(conversationId: Long, title: String)
 
+    @Query("SELECT * FROM chatbot_conversations ORDER BY isPinned DESC, updatedAt DESC, id DESC")
+    suspend fun getAllConversationsOnce(): List<ChatbotConversationEntity>
+
+    @Query("SELECT * FROM chatbot_conversations WHERE id = :conversationId LIMIT 1")
+    suspend fun getConversationByIdOnce(conversationId: Long): ChatbotConversationEntity?
+
+    @Query("UPDATE chatbot_conversations SET title = :title, isPinned = :isPinned, updatedAt = :updatedAt WHERE id = :conversationId")
+    suspend fun updateConversationFromCloud(
+        conversationId: Long,
+        title: String,
+        isPinned: Boolean,
+        updatedAt: Long
+    )
+
     @Query("DELETE FROM chatbot_conversations WHERE id = :conversationId")
     suspend fun deleteConversation(conversationId: Long)
 
@@ -212,5 +226,66 @@ class ChatbotHistoryRepository(private val dao: ChatbotDao) {
     suspend fun clearAll() {
         dao.clearAllMessages()
         dao.clearAllConversations()
+    }
+
+    suspend fun getAllConversationsOnce(): List<ChatbotConversationEntity> =
+        dao.getAllConversationsOnce()
+
+    suspend fun getConversationByIdOnce(conversationId: Long): ChatbotConversationEntity? =
+        dao.getConversationByIdOnce(conversationId)
+
+    suspend fun getMessageEntitiesOnce(conversationId: Long): List<ChatbotMessageEntity> =
+        dao.getMessagesForConversation(conversationId)
+
+    suspend fun upsertConversationFromCloud(
+        existingLocalId: Long?,
+        title: String,
+        isPinned: Boolean,
+        createdAtMs: Long,
+        updatedAtMs: Long
+    ): Long {
+        val cleanTitle = title.trim().take(80).ifBlank { "Nova conversa" }
+        val existing = existingLocalId?.let { dao.getConversationByIdOnce(it) }
+        if (existing != null) {
+            if (existing.title != cleanTitle || existing.isPinned != isPinned || existing.updatedAt < updatedAtMs) {
+                dao.updateConversationFromCloud(
+                    conversationId = existing.id,
+                    title = cleanTitle,
+                    isPinned = isPinned,
+                    updatedAt = maxOf(existing.updatedAt, updatedAtMs)
+                )
+            }
+            return existing.id
+        }
+        val now = System.currentTimeMillis()
+        val safeCreated = createdAtMs.takeIf { it > 0L } ?: now
+        val safeUpdated = updatedAtMs.takeIf { it > 0L } ?: safeCreated
+        return dao.insertConversation(
+            ChatbotConversationEntity(
+                title = cleanTitle,
+                createdAt = safeCreated,
+                updatedAt = safeUpdated,
+                isPinned = isPinned
+            )
+        )
+    }
+
+    suspend fun reconcileMessagesFromCloud(
+        conversationId: Long,
+        remoteMessages: List<ChatbotMessageEntity>
+    ) {
+        val localMessages = dao.getMessagesForConversation(conversationId)
+        val remoteIds = remoteMessages.map { it.id }.toSet()
+        remoteMessages.forEach { remote ->
+            val current = localMessages.firstOrNull { it.id == remote.id }
+            if (current == null || current.text != remote.text || current.orderIndex != remote.orderIndex || current.role != remote.role) {
+                dao.upsertMessage(remote.copy(conversationId = conversationId))
+            }
+        }
+        localMessages.forEach { local ->
+            if (!remoteIds.contains(local.id)) {
+                dao.deleteMessageById(local.id)
+            }
+        }
     }
 }

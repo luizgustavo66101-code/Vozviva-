@@ -441,13 +441,13 @@ class LongTextConfirmationTest {
 
         composeTestRule.onNodeWithTag("settings_confirm_long_text_card").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Confirmar textos longos").assertIsDisplayed()
-        composeTestRule.onNodeWithText(
-            "Permite revisar textos extensos antes de iniciar a tradução. Quando ativada, o aplicativo aguarda a confirmação do usuário para traduzir textos que ultrapassem o limite definido."
-        ).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Pede confirmação acima de 300 caracteres").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_confirm_long_text_switch").assertIsOff()
 
         // Enable toggle via Settings UI
-        composeTestRule.onNodeWithTag("settings_confirm_long_text_switch").performClick()
+        composeTestRule.onNodeWithTag("settings_confirm_long_text_switch")
+            .performScrollTo()
+            .performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_confirm_long_text_switch").assertIsOn()
         assertTrue(viewModel.uiState.value.isConfirmLongTextEnabled)
@@ -521,6 +521,13 @@ class LongTextConfirmationTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("top_settings_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("settings_long_text_limit_section").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_confirm_long_text_switch")
+            .performScrollTo()
+            .assertIsOff()
+            .performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("settings_long_text_limit_section").performScrollTo().assertIsDisplayed()

@@ -5,7 +5,6 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import org.junit.Rule
@@ -30,12 +29,13 @@ class MainActivityLaunchTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("settings_history_glass_switch")
+            .performScrollTo()
             .assertIsOff()
             .performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_history_glass_switch").assertIsOn()
 
-        composeTestRule.onNodeWithText("Concluído").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_close_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("main_screen").assertIsDisplayed()
     }

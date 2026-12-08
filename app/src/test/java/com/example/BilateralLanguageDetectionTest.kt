@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.HistoryAppearancePreferences
+import com.example.data.local.LanguagePreferences
 import com.example.data.local.LongTextConfirmationPreferences
 import com.example.data.local.TranslationNaturalizationPreferences
 import com.example.data.mlkit.BilateralLanguageResolver
@@ -29,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -38,13 +40,17 @@ class BilateralLanguageDetectionTest {
     private lateinit var app: Application
     private lateinit var viewModelStore: ViewModelStore
     private lateinit var viewModel: TranslationViewModel
+    private lateinit var previousLocale: Locale
 
     @Before
     fun setUp() {
+        previousLocale = Locale.getDefault()
+        Locale.setDefault(Locale("pt", "BR"))
         app = ApplicationProvider.getApplicationContext()
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         runBlocking {
             HistoryAppearancePreferences(app).clear()
+            LanguagePreferences(app).clear()
             LongTextConfirmationPreferences(app).clear()
             TranslationNaturalizationPreferences(app).clear()
             val db = AppDatabase.getInstance(app)
@@ -65,12 +71,14 @@ class BilateralLanguageDetectionTest {
         viewModelStore.clear()
         runBlocking {
             HistoryAppearancePreferences(app).clear()
+            LanguagePreferences(app).clear()
             LongTextConfirmationPreferences(app).clear()
             TranslationNaturalizationPreferences(app).clear()
             val db = AppDatabase.getInstance(app)
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
         }
+        Locale.setDefault(previousLocale)
     }
 
     private fun awaitCondition(timeoutMs: Long = 3_500L, condition: () -> Boolean) {

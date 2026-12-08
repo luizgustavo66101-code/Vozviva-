@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +37,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -44,6 +47,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
@@ -232,6 +237,11 @@ fun AiChatbotBottomSheet(
                     }
             ) {
                 ProvideSafeTextToolbar {
+                    val drawerBackdropBlur by animateDpAsState(
+                        targetValue = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && showSavedConversations) 18.dp else 0.dp,
+                        animationSpec = if (reduceMotion) snap() else spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "chatbot_drawer_backdrop_blur"
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -242,6 +252,13 @@ fun AiChatbotBottomSheet(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .widthIn(max = 680.dp)
+                                .then(
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && drawerBackdropBlur > 0.dp) {
+                                        Modifier.blur(drawerBackdropBlur, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .imePadding()
                                 .navigationBarsPadding()
                         ) {
@@ -831,6 +848,9 @@ private fun ChatbotReferenceComposer(
                         )
                     },
                     textStyle = ChatbotRefTypography.AssistantBody.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.1).sp,
                         fontSize = 15.sp,
                         lineHeight = 22.sp
                     ),

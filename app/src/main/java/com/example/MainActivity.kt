@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
@@ -26,6 +27,9 @@ class MainActivity : ComponentActivity() {
             VozVivaTheme {
                 ProvideSafeTextToolbar {
                     val viewModel: TranslationViewModel = viewModel()
+                    LaunchedEffect(Unit) {
+                        viewModel.attemptSilentGoogleSignIn()
+                    }
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()

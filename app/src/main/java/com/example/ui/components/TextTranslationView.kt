@@ -28,6 +28,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.DragInteraction
@@ -88,6 +89,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -98,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import com.example.data.dictionary.PhrasebookCatalog
+import com.example.data.mlkit.BilateralLanguageResolver
 import com.example.data.model.AvailableLanguages
 import com.example.data.model.ChatInputOrigin
 import com.example.data.model.SupportedLanguage
@@ -213,6 +216,12 @@ fun TextTranslationView(
         onComposerExpandedChanged(isComposerExpanded)
     }
 
+    LaunchedEffect(state.isProcessingImage) {
+        if (state.isProcessingImage) {
+            isComposerExpanded = false
+        }
+    }
+
     BackHandler(enabled = isComposerExpanded) {
         textToolbar.hide()
         isComposerExpanded = false
@@ -235,10 +244,17 @@ fun TextTranslationView(
         }
     }
 
+    val isAutoDetectActive = BilateralLanguageResolver.isAutoDetect(state.sourceLanguage)
     val sourceLang = AvailableLanguages.find(state.sourceLanguage)
+    val detectedLangInfo = state.detectedSourceLanguage?.let { AvailableLanguages.find(it) }
     val targetLang = AvailableLanguages.find(state.targetLanguage)
-    val suggestedPhrases = remember(sourceLang.baseCode) {
-        resolveSuggestedPhrasesForLanguage(sourceLang.baseCode)
+    val suggestedBaseCode = when {
+        isAutoDetectActive && detectedLangInfo != null -> detectedLangInfo.baseCode
+        isAutoDetectActive -> BilateralLanguageResolver.resolveInitialPair().anchorLanguage.substringBefore('-')
+        else -> sourceLang.baseCode
+    }
+    val suggestedPhrases = remember(suggestedBaseCode) {
+        resolveSuggestedPhrasesForLanguage(suggestedBaseCode)
     }
     val suggestedRowState = rememberLazyListState()
     val outputScrollState = rememberScrollState()
@@ -265,7 +281,7 @@ fun TextTranslationView(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-        // 1. Subtle single small pill in top-left outside the card: [🇧🇷 PT ⌄ ⇄ 🇺🇸 EN ⌄]
+        // 1. Subtle Apple Translate-style language pill in top-left outside the card: [🇺🇸 EN ⌄ ⇄ 🇪🇸 ES ⌄]
         val sourceInteraction = remember { MutableInteractionSource() }
         val targetInteraction = remember { MutableInteractionSource() }
         val swapInteraction = remember { MutableInteractionSource() }
@@ -286,79 +302,94 @@ fun TextTranslationView(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.testTag("chat_compact_language_pills")
             ) {
-                // Visual small subtle pill (~30dp height) behind 48dp accessible touch targets
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                    modifier = Modifier
-                        .matchParentSize()
-                        .padding(vertical = 9.dp)
-                ) {}
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                ) {
-                    ChatCompactLanguageSegment(
-                        language = sourceLang,
-                        roleDescription = "Idioma de origem",
-                        contentColor = Color.White.copy(alpha = 0.90f),
-                        interactionSource = sourceInteraction,
-                        testTag = "btn_source_lang",
-                        onClick = onOpenSourcePicker
-                    )
-
-                    Box(
+                    // Visual small subtle pill (~30dp height) behind 48dp accessible touch targets
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
                         modifier = Modifier
-                            .testTag("btn_swap_languages")
-                            .defaultMinSize(minWidth = 40.dp, minHeight = 48.dp)
-                            .semantics { contentDescription = "Inverter idiomas" }
-                            .clickable(
-                                interactionSource = swapInteraction,
-                                indication = null,
-                                role = Role.Button
-                            ) {
-                                swapRotation += 180f
-                                onSwapLanguages()
-                            },
-                        contentAlignment = Alignment.Center
+                            .matchParentSize()
+                            .padding(vertical = 9.dp)
+                    ) {}
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     ) {
+                        ChatCompactLanguageSegment(
+                            language = sourceLang,
+                            roleDescription = "Idioma de origem",
+                            contentColor = Color.White.copy(alpha = 0.90f),
+                            interactionSource = sourceInteraction,
+                            testTag = "btn_source_lang",
+                            overrideShortLabel = if (isAutoDetectActive) {
+                                detectedLangInfo?.baseCode?.uppercase()?.let { "🌐 $it" } ?: "🌐 AUTO"
+                            } else {
+                                null
+                            },
+                            overrideContentDescription = if (isAutoDetectActive) {
+                                if (detectedLangInfo != null) {
+                                    "Idioma de origem: Detecção automática (${detectedLangInfo.displayName})"
+                                } else {
+                                    "Idioma de origem: Detecção automática"
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = onOpenSourcePicker
+                        )
+
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .indication(swapInteraction, ripple()),
+                                .testTag("btn_swap_languages")
+                                .defaultMinSize(minWidth = 40.dp, minHeight = 48.dp)
+                                .semantics { contentDescription = "Inverter idiomas" }
+                                .clickable(
+                                    interactionSource = swapInteraction,
+                                    indication = null,
+                                    role = Role.Button
+                                ) {
+                                    swapRotation += 180f
+                                    onSwapLanguages()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.SwapHoriz,
-                                contentDescription = null,
-                                tint = AppleBlue.copy(alpha = 0.85f),
+                            Box(
                                 modifier = Modifier
-                                    .size(15.dp)
-                                    .rotate(animatedSwapRotation)
-                            )
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .indication(swapInteraction, ripple()),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = null,
+                                    tint = AppleBlue.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .rotate(animatedSwapRotation)
+                                )
+                            }
                         }
-                    }
 
-                    ChatCompactLanguageSegment(
-                        language = targetLang,
-                        roleDescription = "Idioma de destino",
-                        contentColor = Color.White.copy(alpha = 0.90f),
-                        interactionSource = targetInteraction,
-                        testTag = "btn_target_lang",
-                        onClick = onOpenTargetPicker
-                    )
+                        ChatCompactLanguageSegment(
+                            language = targetLang,
+                            roleDescription = "Idioma de destino",
+                            contentColor = Color.White.copy(alpha = 0.90f),
+                            interactionSource = targetInteraction,
+                            testTag = "btn_target_lang",
+                            onClick = onOpenTargetPicker
+                        )
                 }
             }
 
-            // Compact inline ML Kit offline status on the trailing side of the same row
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 8.dp)
-            ) {
-                if (state.isDownloadingModel) {
+            if (state.isDownloadingModel) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .testTag("chat_model_downloading_badge")
+                ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(11.dp),
                         strokeWidth = 1.8.dp,
@@ -370,22 +401,6 @@ fun TextTranslationView(
                         style = MaterialTheme.typography.labelSmall.copy(
                             color = AppleBlue,
                             fontSize = 11.sp
-                        )
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(StatusGreen)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "Offline",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = Color.White.copy(alpha = 0.68f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
                         )
                     )
                 }
@@ -680,26 +695,35 @@ fun TextTranslationView(
 
                         if (state.translatedText.isBlank()) {
                             if (!state.isAwaitingLongTextConfirmation) {
+                                val isImageFailureEmpty = !state.isProcessingImage &&
+                                    !state.isTranslating &&
+                                    state.lastInputOrigin == ChatInputOrigin.IMAGE_OCR &&
+                                    !state.errorMessage.isNullOrBlank()
                                 Text(
                                     text = when {
                                         state.isProcessingImage -> state.imageProcessingStatus
                                             ?: stringResource(R.string.chat_image_reading)
                                         state.isTranslating -> "Traduzindo localmente..."
+                                        isImageFailureEmpty -> stringResource(R.string.chat_image_empty_result_title)
                                         else -> "A tradução em tempo real aparecerá aqui..."
                                     },
                                     style = MaterialTheme.typography.bodyLarge.copy(
-                                        color = Color.White.copy(alpha = 0.52f),
+                                        color = Color.White.copy(alpha = if (isImageFailureEmpty) 0.78f else 0.52f),
                                         fontSize = 15.5.sp,
-                                        fontStyle = FontStyle.Italic,
+                                        fontStyle = if (isImageFailureEmpty) FontStyle.Normal else FontStyle.Italic,
                                         lineHeight = 22.sp
                                     ),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Digite na barra abaixo ou toque no microfone para ditar.",
+                                    text = if (isImageFailureEmpty) {
+                                        stringResource(R.string.chat_image_empty_result_hint)
+                                    } else {
+                                        "Digite na barra abaixo ou toque no microfone para ditar."
+                                    },
                                     style = MaterialTheme.typography.bodySmall.copy(
-                                        color = Color.White.copy(alpha = 0.36f),
+                                        color = Color.White.copy(alpha = if (isImageFailureEmpty) 0.56f else 0.36f),
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp
                                     ),
@@ -947,10 +971,12 @@ fun TextTranslationView(
         // Single shared BasicTextField instance moved cleanly between compact and expanded states
         val currentState by rememberUpdatedState(state)
         val currentSourceLang by rememberUpdatedState(sourceLang)
+        val currentIsAutoDetect by rememberUpdatedState(isAutoDetectActive)
         val sharedTextField = remember {
             movableContentOf<Boolean> { expandedMode ->
                 val latestState = currentState
                 val latestSourceLang = currentSourceLang
+                val latestIsAutoDetect = currentIsAutoDetect
                 BasicTextField(
                     value = textFieldValue,
                     onValueChange = { newValue ->
@@ -966,6 +992,9 @@ fun TextTranslationView(
                         }
                     },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.1).sp,
                         color = Color.White,
                         fontSize = if (expandedMode) 16.sp else 15.sp,
                         lineHeight = if (expandedMode) 23.sp else 20.sp
@@ -995,10 +1024,11 @@ fun TextTranslationView(
                     decorationBox = { innerTextField ->
                         if (textFieldValue.text.isEmpty()) {
                             Text(
-                                text = if (latestState.isDictating) {
-                                    "Ouvindo em ${latestSourceLang.displayName}…"
-                                } else {
-                                    "Digite em ${latestSourceLang.displayName}..."
+                                text = when {
+                                    latestState.isDictating && latestIsAutoDetect -> "Ouvindo automaticamente…"
+                                    latestState.isDictating -> "Ouvindo em ${latestSourceLang.displayName}…"
+                                    latestIsAutoDetect -> "Digite em qualquer idioma..."
+                                    else -> "Digite em ${latestSourceLang.displayName}..."
                                 },
                                 style = MaterialTheme.typography.bodyLarge.copy(
                                     color = if (latestState.isDictating) {
@@ -1081,6 +1111,7 @@ fun TextTranslationView(
                         },
                         onClick = {
                             isPlusMenuExpanded = false
+                            isComposerExpanded = false
                             textToolbar.hide()
                             focusManager.clearFocus(force = true)
                             keyboardController?.hide()
@@ -1126,6 +1157,7 @@ fun TextTranslationView(
                         },
                         onClick = {
                             isPlusMenuExpanded = false
+                            isComposerExpanded = false
                             textToolbar.hide()
                             focusManager.clearFocus(force = true)
                             keyboardController?.hide()
@@ -1693,16 +1725,21 @@ private fun ChatCompactLanguageSegment(
     interactionSource: MutableInteractionSource,
     testTag: String,
     onClick: () -> Unit,
+    overrideShortLabel: String? = null,
+    overrideContentDescription: String? = null,
     modifier: Modifier = Modifier
 ) {
     val shortCode = language.baseCode.ifBlank { language.code.substringBefore('-') }.uppercase()
+    val displayLabel = overrideShortLabel ?: "${language.flagEmoji} $shortCode"
+    val semanticDescription = overrideContentDescription
+        ?: "$roleDescription: ${language.displayName} (${language.code.uppercase()})"
 
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .testTag(testTag)
             .semantics {
-                contentDescription = "$roleDescription: ${language.displayName} (${language.code.uppercase()})"
+                contentDescription = semanticDescription
             }
             .clickable(
                 interactionSource = interactionSource,
@@ -1720,7 +1757,7 @@ private fun ChatCompactLanguageSegment(
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Text(
-                text = "${language.flagEmoji} $shortCode",
+                text = displayLabel,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelSmall.copy(

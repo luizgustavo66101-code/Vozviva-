@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -9,14 +8,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.TranslationViewModel
 import com.example.ui.components.settings.*
@@ -29,6 +26,7 @@ fun SimpleSettingsBottomSheet(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -49,135 +47,95 @@ fun SimpleSettingsBottomSheet(
         modifier = modifier.testTag("simple_settings_bottom_sheet")
     ) {
         ProvideSafeTextToolbar {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(SettingsPalette.SheetSheenBrush)
+                    .padding(horizontal = 20.dp)
             ) {
+                SettingsHeaderRow(
+                    onDismiss = onDismiss,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                SettingsListDivider()
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
-                        .padding(top = 8.dp, bottom = 28.dp)
+                        .padding(top = 4.dp, bottom = 28.dp)
                         .navigationBarsPadding()
                 ) {
-                    SettingsHeaderRow(onDismiss = onDismiss)
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    // Voz & Reprodução
+                    SettingsSectionLabel(title = "Voz")
 
-                    // Grupo 1: Aparência & Texto
-                    SettingsSectionLabel(title = "Aparência & Texto")
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    HistoryGlassSettingCard(
-                        isHistoryGlassEnabled = uiState.isHistoryGlassEnabled,
-                        onToggle = { enabled -> viewModel.setHistoryGlassEnabled(enabled) }
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    LongTextConfirmationSettingCard(
+                    VoiceSelectionCard(
                         uiState = uiState,
                         viewModel = viewModel
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    NaturalizeTranslationSettingCard(
-                        uiState = uiState,
-                        viewModel = viewModel
-                    )
-
-                    Spacer(modifier = Modifier.height(22.dp))
-
-                    // Grupo 2: Voz & Síntese
-                    SettingsSectionLabel(title = "Voz & Síntese")
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    VoiceEngineSelectorCard(
-                        voiceEngine = uiState.voiceEngine,
-                        onSelectEngine = { engine -> viewModel.setVoiceEngine(engine) }
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsListDivider()
 
                     AutoSpeakSettingCard(
                         autoSpeakEnabled = uiState.autoSpeakVoiceTranslation,
                         onToggle = { viewModel.toggleAutoSpeakVoiceTranslation() }
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsListDivider()
 
-                    VoicePersonaSelectorCard(
-                        selectedGender = uiState.voiceGender,
-                        onSelectGender = { gender -> viewModel.setVoiceGender(gender) },
-                        onPreviewGender = { gender -> viewModel.previewVoicePersona(gender) }
-                    )
+                    // Tradução & Aparência
+                    SettingsSectionLabel(title = "Tradução e Interface")
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    VoiceTuningSettingCard(
+                    NaturalizeTranslationSettingCard(
                         uiState = uiState,
                         viewModel = viewModel
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsListDivider()
 
-                    TtsSynthesisEngineCard(
+                    LongTextConfirmationSettingCard(
                         uiState = uiState,
                         viewModel = viewModel
                     )
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    SettingsListDivider()
 
-                    // Grupo 3: Conexão & Diagnóstico
-                    SettingsSectionLabel(title = "Conexão & Diagnóstico")
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    GeminiApiKeySettingCard(
-                        uiState = uiState,
-                        viewModel = viewModel
+                    HistoryGlassSettingCard(
+                        isHistoryGlassEnabled = uiState.isHistoryGlassEnabled,
+                        onToggle = { enabled -> viewModel.setHistoryGlassEnabled(enabled) }
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingsListDivider()
 
-                    AudioPipelineTestCard(viewModel = viewModel)
+                    // Conta e Sincronização
+                    SettingsSectionLabel(title = stringResource(R.string.account_section_title))
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    SettingsAccountSection(
+                        accountState = uiState.accountSync,
+                        onSignInClick = { viewModel.signInWithGoogle(context) },
+                        onSyncNowClick = { viewModel.syncAccountNow() },
+                        onSignOutClick = { viewModel.signOutFromAccount() },
+                        onDismissError = { viewModel.dismissAccountSyncError() }
+                    )
 
-                    // Grupo 4: Sobre o aplicativo
+                    SettingsListDivider()
+
+                    // Privacidade & Dados
+                    SettingsSectionLabel(title = "Privacidade e Dados")
+
+                    PrivacyAndDataSection(
+                        onClearAllLocalData = { viewModel.clearAllLocalData() }
+                    )
+
+                    SettingsListDivider()
+
+                    // Sobre
                     SettingsSectionLabel(title = stringResource(R.string.settings_about_title))
-                    Spacer(modifier = Modifier.height(10.dp))
 
                     AboutAppSettingCard()
 
-                    Spacer(modifier = Modifier.height(22.dp))
-
-                    Button(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SettingsPalette.ElectricBlue,
-                            contentColor = SettingsPalette.TextPrimary
-                        ),
-                        border = BorderStroke(0.85.dp, SettingsPalette.CyanAccent.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("settings_done_button")
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_done),
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
-                                color = SettingsPalette.TextPrimary
-                            )
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(22.dp))
+                    SettingsListDivider()
 
                     SettingsInstitutionalFooter()
                 }

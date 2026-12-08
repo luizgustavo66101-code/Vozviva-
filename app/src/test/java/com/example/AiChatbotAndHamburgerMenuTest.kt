@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.speech.RecognitionService
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -451,6 +453,54 @@ class AiChatbotAndHamburgerMenuTest {
     }
 
     @Test
+    fun `chatbot natural voice replays cached audio instantaneously even offline and streams long replies chunk-by-chunk`() {
+        var online = true
+        val synthesizedWav = createMinimalWavBytes()
+        val ttsCalls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val chunk2Gate = CompletableDeferred<Unit>()
+        val playedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        viewModel.isNetworkAvailable = { online }
+        viewModel.chatbotNeuralTtsOverride = { text ->
+            ttsCalls.add(text)
+            if (ttsCalls.size == 2 && text.contains("Segunda frase")) {
+                chunk2Gate.await()
+            }
+            Result.success(ChatbotSynthesizedAudio(synthesizedWav, "audio/wav"))
+        }
+        viewModel.chatbotVoicePlayer.neuralAudioPlaybackOverride = { _, _ ->
+            playedCount.incrementAndGet()
+        }
+
+        // Long 3-sentence response (> 160 chars) splits into chunk 0 + chunk 1
+        val longMessage = "Primeira frase bem natural para começar rápido a conversa. " +
+            "Segunda frase longa explicando o contexto com vários exemplos úteis para você treinar em voz alta no dia a dia. " +
+            "Terceira frase encerrando com clareza."
+
+        // 1st listen: chunk 0 starts playing BEFORE chunk 1 finishes synthesizing
+        viewModel.toggleSpeakChatbotMessage("msg_long", longMessage, "pt-BR")
+        awaitStreamingCondition { playedCount.get() >= 1 }
+        assertEquals("Chunk 0 should start playing while chunk 1 is still gated", 1, playedCount.get())
+
+        // Release chunk 1 -> completes playback and caches combined full message
+        chunk2Gate.complete(Unit)
+        awaitStreamingCondition {
+            playedCount.get() >= 2 && viewModel.uiState.value.aiChatbot.playingMessageId == null
+        }
+        val callsAfterFirstListen = ttsCalls.size
+        assertEquals(2, callsAfterFirstListen)
+
+        // 2nd listen (even offline!): hits full LRU cache with 0 extra TTS calls
+        online = false
+        viewModel.toggleSpeakChatbotMessage("msg_long", longMessage, "pt-BR")
+        awaitStreamingCondition {
+            playedCount.get() >= 3 && viewModel.uiState.value.aiChatbot.playingMessageId == null
+        }
+        assertEquals(callsAfterFirstListen, ttsCalls.size)
+        assertFalse(viewModel.uiState.value.aiChatbot.isUsingLocalVoiceFallback)
+    }
+
+    @Test
     fun `hamburger menu shortcuts switch Voice Chat History and Settings cleanly`() {
         composeTestRule.setContent {
             VozVivaTheme {
@@ -734,6 +784,35 @@ class AiChatbotAndHamburgerMenuTest {
         }
         composeTestRule.waitForIdle()
         assertEquals(0, composeTestRule.onAllNodesWithTag("chatbot_conversations_panel").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `main hamburger drawer closes when tapping outside on scrim while preserving pager swipe when closed`() {
+        composeTestRule.setContent {
+            VozVivaTheme {
+                MainScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("top_hamburger_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hamburger_drawer_sheet").assertIsDisplayed()
+
+        // Tap outside the 320dp drawer on the trailing scrim area (w411dp screen)
+        composeTestRule.onRoot().performTouchInput {
+            click(Offset(right - 16f, centerY))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hamburger_drawer_sheet").assertIsNotDisplayed()
+
+        // Horizontal swipe between Voz and Chat still works cleanly after closing
+        composeTestRule.onNodeWithTag("main_mode_pager").performTouchInput {
+            swipeLeft()
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(TranslationMode.TEXT, viewModel.uiState.value.mode)
+        composeTestRule.onNodeWithTag("text_translation_view").assertIsDisplayed()
     }
 
     private fun createMinimalWavBytes(): ByteArray {

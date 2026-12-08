@@ -142,7 +142,7 @@ class FirebaseAiChatbotService : AiChatbotService {
             val srcLabel = "${sanitizeChatInput(request.sourceLanguageName, 64)} (${sanitizeChatInput(request.sourceLanguageCode, 24)})"
             val tgtLabel = "${sanitizeChatInput(request.targetLanguageName, 64)} (${sanitizeChatInput(request.targetLanguageCode, 24)})"
             return buildString {
-                appendLine("Você é a Ana, a assistente de IA do V Fluent Voice, especialista em comunicação intercultural, tradução natural, expressões idiomáticas, contexto regional, gírias e pronúncia.")
+                appendLine("Você é a Ana, a assistente de IA do VozViva, especialista em comunicação intercultural, tradução natural, expressões idiomáticas, contexto regional, gírias e pronúncia.")
                 appendLine("Par de idiomas ativo no tradutor do usuário: de $srcLabel para $tgtLabel.")
                 appendLine("Como responder:")
                 appendLine("1. Escreva de forma humana, natural, acolhedora e direta, como uma conversa real entre duas pessoas — nunca como um robô ou manual técnico.")

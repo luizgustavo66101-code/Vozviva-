@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -42,11 +43,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +79,9 @@ enum class HistoryFilter {
     SAVED,
     DICTIONARY
 }
+
+internal val HistoryCardScrollableKey = SemanticsPropertyKey<Boolean>("HistoryCardScrollable")
+private val HISTORY_CARD_TEXT_MAX_HEIGHT = 210.dp
 
 private fun TranslationItem.matchesSearch(normalizedQuery: String): Boolean {
     if (normalizedQuery.isBlank()) return true
@@ -1026,16 +1035,50 @@ private fun ChunkHistoryCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Main study chunk body: Target translation + Original + Full Pronunciation on left; Prominent Speaker CTA on right
+            // Main study chunk body: Target translation + Original + Full Pronunciation on left (scrollable on long text); Prominent Speaker CTA on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                val contentScrollState = rememberScrollState()
+                val isContentScrollable by remember(contentScrollState) {
+                    derivedStateOf { contentScrollState.maxValue > 0 }
+                }
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 12.dp)
+                        .heightIn(max = HISTORY_CARD_TEXT_MAX_HEIGHT)
+                        .semantics { this[HistoryCardScrollableKey] = isContentScrollable }
+                        .testTag("history_card_scroll_${item.databaseId}")
+                        .drawWithContent {
+                            drawContent()
+                            if (contentScrollState.maxValue > 0 && size.height > 0f) {
+                                val viewportHeight = size.height
+                                val totalContentHeight = viewportHeight + contentScrollState.maxValue
+                                val thumbHeight = (viewportHeight * (viewportHeight / totalContentHeight))
+                                    .coerceIn(20.dp.toPx(), viewportHeight * 0.85f)
+                                val availableTrack = (viewportHeight - thumbHeight).coerceAtLeast(1f)
+                                val fraction = (contentScrollState.value.toFloat() / contentScrollState.maxValue.toFloat())
+                                    .coerceIn(0f, 1f)
+                                val thumbTop = availableTrack * fraction
+                                val thumbWidth = 2.5.dp.toPx()
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.28f),
+                                    topLeft = Offset(size.width - thumbWidth, thumbTop),
+                                    size = Size(thumbWidth, thumbHeight),
+                                    cornerRadius = CornerRadius(thumbWidth / 2f, thumbWidth / 2f)
+                                )
+                            }
+                        }
+                        .verticalFadingEdge(contentScrollState, edgeHeight = 14.dp)
+                        .verticalScroll(contentScrollState)
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = if (isContentScrollable) 8.dp else 0.dp)
+                    ) {
                     // 1. Target phrase (bold highlight at top, full text)
                     Text(
                         text = item.translatedText,
@@ -1222,6 +1265,7 @@ private fun ChunkHistoryCard(
                                 )
                             }
                         }
+                    }
                     }
                 }
 

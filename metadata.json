@@ -1,6 +1,6 @@
 {
-  "name": "V Fluent Voice",
-  "description": "App de tradução simultânea de voz em tempo real para português do Brasil com Gemini Live e design minimalista.",
+  "name": "VozViva",
+  "description": "App de tradução simultânea de voz, texto e câmera para português do Brasil com design minimalista e assistente de IA.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

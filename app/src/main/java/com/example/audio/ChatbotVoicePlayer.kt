@@ -13,16 +13,20 @@ import com.example.data.ai.ChatbotSpeechSanitizer
 import com.example.data.ai.FirebaseChatbotNeuralTtsService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -50,11 +54,12 @@ class ChatbotVoicePlayer(
     context: Context,
     private val neuralTtsService: ChatbotNeuralTtsService = FirebaseChatbotNeuralTtsService(),
     private val isNetworkAvailable: () -> Boolean = { true },
-    private val onBeforeStartAudio: () -> Unit = {}
+    private val onBeforeStartAudio: () -> Unit = {},
+    private val audioCache: NeuralAudioCache = NeuralAudioCache()
 ) {
     companion object {
         private const val TAG = "ChatbotVoicePlayer"
-        private const val WRITE_CHUNK_BYTES = 4096
+        private const val PREFETCH_CONCURRENCY = 2
 
         internal fun scoreFemaleVoice(
             voice: Voice,
@@ -83,27 +88,38 @@ class ChatbotVoicePlayer(
             if (name.contains("jab") || name.contains("sfg")) {
                 score += 250
             }
-            if (name.contains("female") || name.contains("woman") || name.contains("-fem") ||
-                name.contains("f0") || name.contains("f1") || name.contains("sfg") || name.contains("jab")
-            ) {
+            val tokens = name.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }.toSet()
+            val hasFemaleMarker = tokens.any {
+                it == "female" || it == "woman" || it.startsWith("fem") ||
+                    it.startsWith("f0") || it.startsWith("f1") || it == "sfg" || it == "jab"
+            }
+            val hasMaleMarker = tokens.any {
+                it == "male" || it == "man" || it.startsWith("mal") ||
+                    it.startsWith("m0") || it.startsWith("m1") || it == "ptd" || it == "smd"
+            }
+            if (hasFemaleMarker && !hasMaleMarker) {
                 score += 500
             }
-            if (name.contains("male") || name.contains("man") || name.contains("-mal") ||
-                name.contains("m0") || name.contains("m1") || name.contains("ptd") || name.contains("smd")
-            ) {
+            if (hasMaleMarker && !hasFemaleMarker) {
                 score -= 800
             }
             return score
         }
 
         internal fun isExplicitlyMaleVoice(voice: Voice): Boolean {
-            val name = voice.name.lowercase()
-            val hasFemaleMarker = name.contains("female") || name.contains("woman") ||
-                name.contains("-fem") || name.contains("f0") || name.contains("f1")
+            val tokens = voice.name.lowercase(Locale.ROOT)
+                .split(Regex("[^a-z0-9]+"))
+                .filter { it.isNotBlank() }
+                .toSet()
+            val hasFemaleMarker = tokens.any {
+                it == "female" || it == "woman" || it.startsWith("fem") ||
+                    it.startsWith("f0") || it.startsWith("f1")
+            }
             if (hasFemaleMarker) return false
-            return name.contains("male") || name.contains("man") ||
-                name.contains("-mal") || name.contains("m0") || name.contains("m1") ||
-                name.contains("ptd") || name.contains("smd")
+            return tokens.any {
+                it == "male" || it == "man" || it.startsWith("mal") ||
+                    it.startsWith("m0") || it.startsWith("m1") || it == "ptd" || it == "smd"
+            }
         }
     }
 
@@ -244,26 +260,46 @@ class ChatbotVoicePlayer(
             )
 
             try {
+                // 1. Instant cached neural replay (works even if connectivity momentarily drops).
+                audioCache.get(FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME, spokenText)?.let { cached ->
+                    playProcessedNeuralAudio(messageId, cached)
+                    return@launch
+                }
+
                 if (isNetworkAvailable()) {
-                    val neuralResult = neuralTtsService.synthesizeFemaleSpeech(spokenText)
-                    val synthesized = neuralResult.getOrNull()
-                    if (synthesized != null) {
-                        val processed = withContext(Dispatchers.Default) {
-                            ChatbotAudioDspProcessor.processEncodedPayload(
-                                bytes = synthesized.rawBytes,
-                                mimeType = synthesized.mimeType
+                    val chunks = SpeechChunkPlanner.planChunks(spokenText)
+                    val firstChunk = if (chunks.isNotEmpty()) {
+                        synthesizeAndProcessChunk(chunks.first())
+                    } else {
+                        null
+                    }
+                    if (firstChunk != null) {
+                        if (chunks.size == 1) {
+                            audioCache.put(
+                                FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME,
+                                spokenText,
+                                firstChunk
                             )
-                        }
-                        if (processed != null && processed.pcm16Bytes.isNotEmpty()) {
-                            playProcessedNeuralAudio(messageId, processed)
+                            playProcessedNeuralAudio(messageId, firstChunk)
                             return@launch
                         }
+
+                        val completedAll = playChunkedNeuralAudio(
+                            messageId = messageId,
+                            fullSpokenText = spokenText,
+                            chunks = chunks,
+                            firstChunk = firstChunk,
+                            languageCode = languageCode
+                        )
+                        if (completedAll) {
+                            return@launch
+                        }
+                    } else {
+                        Log.w(
+                            TAG,
+                            "Neural chatbot TTS unavailable/invalid; falling back to local female voice"
+                        )
                     }
-                    Log.w(
-                        TAG,
-                        "Neural chatbot TTS unavailable/invalid; falling back to local female voice",
-                        neuralResult.exceptionOrNull()
-                    )
                 }
 
                 // Offline or neural TTS unavailable -> dedicated local female TTS fallback.
@@ -282,6 +318,137 @@ class ChatbotVoicePlayer(
                 }
             }
         }
+    }
+
+    private suspend fun synthesizeAndProcessChunk(chunkText: String): ProcessedPcmAudio? {
+        audioCache.get(FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME, chunkText)?.let {
+            return it
+        }
+        val neuralResult = neuralTtsService.synthesizeFemaleSpeech(chunkText)
+        val synthesized = neuralResult.getOrNull() ?: return null
+        val processed = withContext(Dispatchers.Default) {
+            ChatbotAudioDspProcessor.processEncodedPayload(
+                bytes = synthesized.rawBytes,
+                mimeType = synthesized.mimeType
+            )
+        }
+        if (processed != null && processed.pcm16Bytes.isNotEmpty()) {
+            audioCache.put(
+                FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME,
+                chunkText,
+                processed
+            )
+            return processed
+        }
+        return null
+    }
+
+    private suspend fun playChunkedNeuralAudio(
+        messageId: String,
+        fullSpokenText: String,
+        chunks: List<String>,
+        firstChunk: ProcessedPcmAudio,
+        languageCode: String
+    ): Boolean {
+        val focusGranted = audioFocusHelper.requestPlaybackFocus()
+        if (!focusGranted) {
+            _audioState.update {
+                it.copy(
+                    synthesizingMessageId = null,
+                    playingMessageId = null,
+                    errorMessage = appContext.getString(R.string.chatbot_tts_error)
+                )
+            }
+            return true
+        }
+
+        _audioState.update {
+            it.copy(
+                synthesizingMessageId = null,
+                playingMessageId = messageId,
+                isUsingLocalFallback = false,
+                noticeMessage = null,
+                errorMessage = null
+            )
+        }
+
+        val processedChunks = arrayOfNulls<ProcessedPcmAudio>(chunks.size)
+        processedChunks[0] = firstChunk
+        var completedChunks = 0
+
+        try {
+            completedChunks = coroutineScope {
+                val semaphore = Semaphore(PREFETCH_CONCURRENCY)
+                val prefetchJobs: List<Deferred<ProcessedPcmAudio?>> = (1 until chunks.size).map { idx ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            synthesizeAndProcessChunk(chunks[idx])
+                        }
+                    }
+                }
+
+                val override = neuralAudioPlaybackOverride
+                if (override != null) {
+                    override(messageId, firstChunk)
+                    var count = 1
+                    for (idx in 1 until chunks.size) {
+                        val nextAudio = prefetchJobs[idx - 1].await()
+                        if (nextAudio == null || nextAudio.pcm16Bytes.isEmpty()) {
+                            break
+                        }
+                        processedChunks[idx] = nextAudio
+                        override(messageId, nextAudio)
+                        count++
+                    }
+                    count
+                } else {
+                    withContext(Dispatchers.IO) {
+                        NaturalPcmTrackPlayer.playChunkStream(
+                            initialChunk = firstChunk,
+                            totalChunks = chunks.size,
+                            speechRate = 1.0f,
+                            onTrackLifecycle = { track -> activeAudioTrack = track }
+                        ) { chunkIndex ->
+                            val nextAudio = prefetchJobs[chunkIndex - 1].await()
+                            if (nextAudio != null && nextAudio.pcm16Bytes.isNotEmpty()) {
+                                processedChunks[chunkIndex] = nextAudio
+                            }
+                            nextAudio
+                        }
+                    }
+                }
+            }
+        } finally {
+            audioFocusHelper.abandonPlaybackFocus()
+            _audioState.update { state ->
+                if (state.playingMessageId == messageId) {
+                    state.copy(playingMessageId = null, synthesizingMessageId = null)
+                } else {
+                    state
+                }
+            }
+        }
+
+        if (completedChunks >= chunks.size) {
+            val allProcessed = processedChunks.filterNotNull()
+            if (allProcessed.size == chunks.size) {
+                NeuralAudioCache.combinePcmChunks(allProcessed)?.let { combined ->
+                    audioCache.put(
+                        FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME,
+                        fullSpokenText,
+                        combined
+                    )
+                }
+            }
+            return true
+        }
+
+        // Partial chunk failure: smoothly finish remaining sentences via local female TTS.
+        val remainingText = chunks.drop(completedChunks).joinToString(" ")
+        if (remainingText.isNotBlank()) {
+            startLocalFemaleFallback(messageId, remainingText, languageCode)
+        }
+        return true
     }
 
     private suspend fun playProcessedNeuralAudio(messageId: String, audio: ProcessedPcmAudio) {
@@ -342,11 +509,7 @@ class ChatbotVoicePlayer(
 
     private suspend fun writePcmToAudioTrack(audio: ProcessedPcmAudio) {
         NaturalPcmTrackPlayer.play(audio = audio, speechRate = 1.0f) { track ->
-            if (track != null) {
-                activeAudioTrack = track
-            } else {
-                activeAudioTrack = null
-            }
+            activeAudioTrack = track
         }
     }
 

@@ -59,6 +59,58 @@ class CustomDictionaryRepository(
         customDictionaryDao.clearAll()
     }
 
+    suspend fun getAllOnce(): List<CustomDictionaryEntity> = withContext(ioDispatcher) {
+        customDictionaryDao.getAllCustomPhrasesOnce()
+    }
+
+    suspend fun getByIdOnce(id: Long): CustomDictionaryEntity? = withContext(ioDispatcher) {
+        if (id <= 0L) null else customDictionaryDao.getByIdOnce(id)
+    }
+
+    suspend fun upsertFromCloud(
+        originalText: String,
+        translatedText: String,
+        pronunciation: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        createdAtMs: Long
+    ): Long = withContext(ioDispatcher) {
+        val cleanOrig = originalText.trim()
+        val cleanTrans = translatedText.trim()
+        if (cleanOrig.isEmpty() || cleanTrans.isEmpty()) return@withContext -1L
+
+        val existing = customDictionaryDao.findByPair(cleanOrig, cleanTrans)
+        val cleanPron = pronunciation.trim()
+        if (existing != null) {
+            if (cleanPron.isNotEmpty() && existing.pronunciation != cleanPron) {
+                customDictionaryDao.updatePronunciation(existing.id, cleanPron)
+            }
+            return@withContext existing.id
+        }
+
+        val targetInfo = AvailableLanguages.find(targetLanguage)
+        val resolvedPron = cleanPron.ifBlank {
+            OfflinePhoneticPronunciationEngine.generate(cleanTrans, targetInfo.code)
+        }
+        customDictionaryDao.insertCustomPhrase(
+            CustomDictionaryEntity(
+                originalText = cleanOrig,
+                translatedText = cleanTrans,
+                pronunciation = resolvedPron,
+                sourceLanguage = sourceLanguage.ifBlank { "pt-BR" },
+                targetLanguage = targetLanguage.ifBlank { "en-US" },
+                createdAt = createdAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteByMatcher(matchesDocId: (CustomDictionaryEntity) -> Boolean) =
+        withContext(ioDispatcher) {
+            customDictionaryDao.getAllCustomPhrasesOnce()
+                .filter(matchesDocId)
+                .forEach { customDictionaryDao.deleteById(it.id) }
+        }
+
     private fun CustomDictionaryEntity.toDictionaryPhraseItem(): DictionaryPhraseItem =
         DictionaryPhraseItem(
             id = "custom_$id",

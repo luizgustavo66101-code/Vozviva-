@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -39,6 +40,44 @@ internal fun Modifier.verticalFadingEdge(
         derivedStateOf { listState.canScrollForward }
     }
 
+    return applyVerticalFadingEdge(
+        showTopFade = showTopFade,
+        showBottomFade = showBottomFade,
+        edgeHeight = edgeHeight,
+        publishSemantics = true
+    )
+}
+
+/**
+ * Scroll-aware vertical alpha fading edge for regular vertically scrollable containers ([ScrollState]).
+ */
+@Composable
+internal fun Modifier.verticalFadingEdge(
+    scrollState: ScrollState,
+    edgeHeight: Dp = 14.dp
+): Modifier {
+    val showTopFade by remember(scrollState) {
+        derivedStateOf { scrollState.canScrollBackward }
+    }
+    val showBottomFade by remember(scrollState) {
+        derivedStateOf { scrollState.canScrollForward }
+    }
+
+    return applyVerticalFadingEdge(
+        showTopFade = showTopFade,
+        showBottomFade = showBottomFade,
+        edgeHeight = edgeHeight,
+        publishSemantics = false
+    )
+}
+
+@Composable
+private fun Modifier.applyVerticalFadingEdge(
+    showTopFade: Boolean,
+    showBottomFade: Boolean,
+    edgeHeight: Dp,
+    publishSemantics: Boolean
+): Modifier {
     val topFadeAlpha by animateFloatAsState(
         targetValue = if (showTopFade) 1f else 0f,
         animationSpec = tween(durationMillis = 180),
@@ -52,11 +91,16 @@ internal fun Modifier.verticalFadingEdge(
 
     val hasAnyFade = topFadeAlpha > 0.01f || bottomFadeAlpha > 0.01f
 
-    return this
-        .semantics {
+    val base = if (publishSemantics) {
+        this.semantics {
             this[TopFadingEdgeVisibleKey] = showTopFade
             this[BottomFadingEdgeVisibleKey] = showBottomFade
         }
+    } else {
+        this
+    }
+
+    return base
         .clipToBounds()
         .graphicsLayer {
             compositingStrategy = if (hasAnyFade) {

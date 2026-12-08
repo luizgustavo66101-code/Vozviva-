@@ -90,6 +90,7 @@ fun LensCameraOverlay(
     val targetLang = remember(targetLanguageCode) { AvailableLanguages.find(targetLanguageCode) }
 
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var activeCameraIsFront by remember { mutableStateOf(false) }
     var isFlashEnabled by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
@@ -162,7 +163,9 @@ fun LensCameraOverlay(
                     }
 
                     val isFrontCamera = resolvedSelector == CameraSelector.DEFAULT_FRONT_CAMERA ||
-                        lensFacing == CameraSelector.LENS_FACING_FRONT
+                        (resolvedSelector != CameraSelector.DEFAULT_BACK_CAMERA &&
+                            lensFacing == CameraSelector.LENS_FACING_FRONT)
+                    activeCameraIsFront = isFrontCamera
 
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
@@ -284,21 +287,21 @@ fun LensCameraOverlay(
                     override fun onCaptureSuccess(image: ImageProxy) {
                         coroutineScope.launch {
                             try {
-                                val normalizedBitmap = withContext(Dispatchers.Default) {
-                                    val rawBitmap = image.toBitmap()
-                                    val rotation = image.imageInfo.rotationDegrees
-                                    ImagePreparationHelper.normalizeCapturedBitmap(
-                                        bitmap = rawBitmap,
-                                        rotationDegrees = rotation,
-                                        isMirrored = lensFacing == CameraSelector.LENS_FACING_FRONT
-                                    )
+                                val normalizedBitmap = try {
+                                    withContext(Dispatchers.Default) {
+                                        ImagePreparationHelper.decodeAndNormalizeImageProxy(
+                                            image = image,
+                                            isMirrored = activeCameraIsFront
+                                        )
+                                    }
+                                } finally {
+                                    image.close()
                                 }
                                 onImageCaptured(normalizedBitmap)
                             } catch (t: Throwable) {
                                 Log.e(TAG, "Failed to process captured camera frame", t)
                                 cameraError = t.localizedMessage
                             } finally {
-                                image.close()
                                 isCapturing = false
                             }
                         }
@@ -323,7 +326,7 @@ fun LensCameraOverlay(
             .testTag("lens_camera_overlay")
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (cameraError == null) {
+            if (cameraError == null || previewDetectedRegionsOverride.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -499,7 +502,7 @@ fun LensCameraOverlay(
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (cameraError == null) {
+                if (cameraError == null || previewDetectedRegionsOverride.isNotEmpty()) {
                     if (displayedRegions.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(18.dp),

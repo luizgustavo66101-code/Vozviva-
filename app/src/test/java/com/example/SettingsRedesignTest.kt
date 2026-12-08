@@ -104,13 +104,20 @@ class SettingsRedesignTest {
             .assertIsOn()
         assertTrue(viewModel.uiState.value.isHistoryGlassEnabled)
 
+        // Long text limit section stays hidden until the switch is turned on
+        composeTestRule.onNodeWithTag("settings_long_text_limit_section").assertDoesNotExist()
+
         composeTestRule.onNodeWithTag("settings_confirm_long_text_switch")
             .performScrollTo()
             .assertIsOff()
             .performClick()
             .assertIsOn()
+        composeTestRule.waitForIdle()
         assertTrue(viewModel.uiState.value.isConfirmLongTextEnabled)
 
+        composeTestRule.onNodeWithTag("settings_long_text_limit_section")
+            .performScrollTo()
+            .assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_long_text_preset_300")
             .performScrollTo()
             .performClick()
@@ -123,81 +130,96 @@ class SettingsRedesignTest {
             .assertIsOff()
         assertFalse(viewModel.uiState.value.isNaturalizeTranslationEnabled)
 
-        // Group 2: Voice & Synthesis controls
-        composeTestRule.onNodeWithText("Gemini Live API (Nuvem)")
+        // Group 2: Unified Voice & Playback controls
+        composeTestRule.onNodeWithTag("settings_auto_speak_switch")
             .performScrollTo()
+            .assertIsOff()
             .performClick()
-        assertEquals(VoiceEngine.GEMINI_LIVE, viewModel.uiState.value.voiceEngine)
+            .assertIsOn()
+        assertTrue(viewModel.uiState.value.autoSpeakVoiceTranslation)
 
-        composeTestRule.onNodeWithText("Falar Tradução Automaticamente")
+        composeTestRule.onNodeWithTag("settings_voice_selection_card")
             .performScrollTo()
             .assertIsDisplayed()
 
-        composeTestRule.onNodeWithText("Lucas")
+        composeTestRule.onNodeWithTag("voice_option_lucas")
             .performScrollTo()
             .performClick()
+        assertEquals(TtsEngine.NATURAL_NEURAL, viewModel.uiState.value.ttsEngine)
         assertEquals(VoiceGender.MALE, viewModel.uiState.value.voiceGender)
 
-        composeTestRule.onNodeWithTag("speech_rate_slider")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("speech_pitch_slider")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("test_voice_settings_btn")
-            .performScrollTo()
-            .assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("tts_engine_natural_option")
-            .performScrollTo()
-            .assertIsDisplayed()
-        assertEquals(TtsEngine.NATURAL_NEURAL, viewModel.uiState.value.ttsEngine)
-
-        composeTestRule.onNodeWithTag("tts_engine_system_option")
+        composeTestRule.onNodeWithTag("voice_option_system")
             .performScrollTo()
             .performClick()
         assertEquals(TtsEngine.SYSTEM_DEFAULT, viewModel.uiState.value.ttsEngine)
+        assertEquals(VoiceGender.SYSTEM_DEFAULT, viewModel.uiState.value.voiceGender)
 
-        composeTestRule.onNodeWithTag("tts_engine_natural_option")
+        composeTestRule.onNodeWithTag("voice_option_helena")
             .performScrollTo()
             .performClick()
         assertEquals(TtsEngine.NATURAL_NEURAL, viewModel.uiState.value.ttsEngine)
+        assertEquals(VoiceGender.FEMALE, viewModel.uiState.value.voiceGender)
 
-        // Group 3: Connection & Diagnostics
-        composeTestRule.onNodeWithTag("api_key_input")
-            .performScrollTo()
-            .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_audio_pipeline_test_btn")
-            .performScrollTo()
-            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_preview_helena").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_preview_lucas").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_preview_system").assertIsDisplayed()
 
-        // Group 4: New Sobre o aplicativo section
+        // Redundant / technical / debug / duplicate footer controls must not exist in Settings
+        composeTestRule.onNodeWithText("Motor de Reconhecimento e Tradução").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Gemini Live API (Nuvem)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Motor Tecnológico de Síntese").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("speech_rate_slider").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("speech_pitch_slider").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("test_voice_settings_btn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("api_key_input").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_audio_pipeline_test_btn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_done_button").assertDoesNotExist()
+
+        // Group 3: Privacy summary dialog & destructive Clear Data confirmation
+        composeTestRule.onNodeWithTag("settings_privacy_row")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_privacy_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_privacy_close").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_privacy_dialog").assertDoesNotExist()
+
+        viewModel.onTextReceived("Registro temporário")
+        viewModel.onTurnCompleted()
+        assertTrue(viewModel.uiState.value.history.isNotEmpty())
+
+        composeTestRule.onNodeWithTag("settings_clear_data_row")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_clear_data_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_clear_data_confirm").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_clear_data_dialog").assertDoesNotExist()
+        assertTrue(viewModel.uiState.value.history.isEmpty())
+
+        // Group 4: Clean About section with single Version badge and unified VozViva branding
         composeTestRule.onNodeWithTag("settings_about_card")
             .performScrollTo()
             .assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_about_version")
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onNodeWithText("On-Device + Nuvem").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Aparelho + Nuvem • Salvos localmente").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Versão 1.0").assertCountEquals(1)
 
-        // Institutional footer at the very end of Settings
+        // Institutional footer at the very end of Settings (no duplicate version)
         composeTestRule.onNodeWithTag("settings_institutional_footer")
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onNodeWithText("FLUENT VOICE").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Speak Without Borders").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_institutional_version")
-            .assertIsDisplayed()
-            .assertTextEquals("Versão 1.0")
-        composeTestRule.onAllNodesWithText("Versão 1.0").assertCountEquals(2)
-        composeTestRule.onNodeWithText("Um produto da Voz Viva.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("VOZVIVA • Speak Without Borders").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_institutional_version").assertDoesNotExist()
         composeTestRule.onNodeWithText("Desenvolvido por Luiz Gustavo Santos.").assertIsDisplayed()
-        composeTestRule.onNodeWithText("© 2026 Voz Viva. Todos os direitos reservados.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("© 2026 VozViva. Todos os direitos reservados.").assertIsDisplayed()
 
-        // Done button dismisses sheet
-        composeTestRule.onNodeWithTag("settings_done_button")
-            .performScrollTo()
-            .performClick()
+        // Header close button dismisses sheet
+        composeTestRule.onNodeWithTag("settings_close_button").performClick()
         assertTrue(dismissed)
     }
 }

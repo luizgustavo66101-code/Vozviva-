@@ -1,0 +1,360 @@
+{
+  "entities": {
+    "UserAccountProfile": {
+      "title": "UserAccountProfile",
+      "description": "Authenticated VozViva user root document storing account metadata and sync timestamps.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID matching document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional Google account display name."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional Google account email address (PII restricted to owner)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "createdAt", "updatedAt"]
+    },
+    "SavedTranslation": {
+      "title": "SavedTranslation",
+      "description": "Permanently saved (starred) translation entry synced across Android and Web.",
+      "type": "object",
+      "properties": {
+        "originalText": {
+          "type": "string",
+          "description": "Original source text."
+        },
+        "translatedText": {
+          "type": "string",
+          "description": "Translated target text."
+        },
+        "pronunciation": {
+          "type": "string",
+          "description": "Optional phonetic pronunciation guide in Brazilian Portuguese."
+        },
+        "sourceLanguage": {
+          "type": "string",
+          "description": "BCP-47 or canonical language code of source text."
+        },
+        "targetLanguage": {
+          "type": "string",
+          "description": "BCP-47 or canonical language code of target text."
+        },
+        "detectedLanguage": {
+          "type": "string",
+          "description": "Human-readable detected or pair direction label."
+        },
+        "clientCreatedAtMs": {
+          "type": "integer",
+          "description": "Original client epoch milliseconds for chronological sorting across devices."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "originalText",
+        "translatedText",
+        "sourceLanguage",
+        "targetLanguage",
+        "detectedLanguage",
+        "clientCreatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DictionaryPhrase": {
+      "title": "DictionaryPhrase",
+      "description": "User-added custom phrasebook/dictionary entry synced across Android and Web.",
+      "type": "object",
+      "properties": {
+        "originalText": {
+          "type": "string",
+          "description": "Original phrase text."
+        },
+        "translatedText": {
+          "type": "string",
+          "description": "Translated phrase text."
+        },
+        "pronunciation": {
+          "type": "string",
+          "description": "Phonetic pronunciation string."
+        },
+        "sourceLanguage": {
+          "type": "string",
+          "description": "Source language code."
+        },
+        "targetLanguage": {
+          "type": "string",
+          "description": "Target language code."
+        },
+        "clientCreatedAtMs": {
+          "type": "integer",
+          "description": "Client creation epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "originalText",
+        "translatedText",
+        "pronunciation",
+        "sourceLanguage",
+        "targetLanguage",
+        "clientCreatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatbotConversation": {
+      "title": "ChatbotConversation",
+      "description": "AI tutor (Ana) conversation thread metadata synced across Android and Web.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Conversation title."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the conversation is pinned."
+        },
+        "clientCreatedAtMs": {
+          "type": "integer",
+          "description": "Client creation epoch milliseconds."
+        },
+        "clientUpdatedAtMs": {
+          "type": "integer",
+          "description": "Client last activity epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "title",
+        "pinned",
+        "clientCreatedAtMs",
+        "clientUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatbotMessage": {
+      "title": "ChatbotMessage",
+      "description": "Message inside an Ana AI tutor conversation.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["USER", "ASSISTANT"],
+          "description": "Author role of the message."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text."
+        },
+        "orderIndex": {
+          "type": "integer",
+          "description": "Sequential message index within the conversation."
+        },
+        "clientCreatedAtMs": {
+          "type": "integer",
+          "description": "Client creation epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "role",
+        "text",
+        "orderIndex",
+        "clientCreatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Cross-platform language, voice, and UI preferences synced across Android and Web.",
+      "type": "object",
+      "properties": {
+        "voiceSource": {
+          "type": "string",
+          "description": "Selected source language code for voice mode."
+        },
+        "voiceTarget": {
+          "type": "string",
+          "description": "Selected target language code for voice mode."
+        },
+        "voiceAnchor": {
+          "type": "string",
+          "description": "Anchor language code for voice mode."
+        },
+        "voiceLastPartner": {
+          "type": "string",
+          "description": "Last partner language code for voice mode."
+        },
+        "textSource": {
+          "type": "string",
+          "description": "Selected source language code for text mode."
+        },
+        "textTarget": {
+          "type": "string",
+          "description": "Selected target language code for text mode."
+        },
+        "textAnchor": {
+          "type": "string",
+          "description": "Anchor language code for text mode."
+        },
+        "textLastPartner": {
+          "type": "string",
+          "description": "Last partner language code for text mode."
+        },
+        "voiceGender": {
+          "type": "string",
+          "enum": ["FEMALE", "MALE"],
+          "description": "Preferred neural voice gender."
+        },
+        "speechRate": {
+          "type": "number",
+          "description": "Speech playback rate between 0.5 and 2.0."
+        },
+        "speechPitch": {
+          "type": "number",
+          "description": "Speech pitch multiplier between 0.5 and 1.5."
+        },
+        "autoSpeakVoiceTranslation": {
+          "type": "boolean",
+          "description": "Whether voice translations auto-play aloud."
+        },
+        "naturalizeTranslationEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic AI naturalization is enabled."
+        },
+        "confirmLongTextEnabled": {
+          "type": "boolean",
+          "description": "Whether long text confirmation prompt is enabled."
+        },
+        "confirmLongTextLimit": {
+          "type": "integer",
+          "description": "Character threshold for long text confirmation (100-1000)."
+        },
+        "historyGlassEnabled": {
+          "type": "boolean",
+          "description": "Whether glass theme appearance is enabled for history UI."
+        },
+        "clientUpdatedAtMs": {
+          "type": "integer",
+          "description": "Client modification epoch milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "voiceGender",
+        "speechRate",
+        "speechPitch",
+        "autoSpeakVoiceTranslation",
+        "naturalizeTranslationEnabled",
+        "confirmLongTextEnabled",
+        "confirmLongTextLimit",
+        "historyGlassEnabled",
+        "clientUpdatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccountProfile"
+      },
+      "description": "Authenticated user root document."
+    },
+    "/users/{userId}/saved_translations/{translationId}": {
+      "schema": {
+        "$ref": "#/entities/SavedTranslation"
+      },
+      "description": "User's permanently saved translations synced across Android and Web."
+    },
+    "/users/{userId}/dictionary_phrases/{phraseId}": {
+      "schema": {
+        "$ref": "#/entities/DictionaryPhrase"
+      },
+      "description": "User's custom dictionary phrases synced across Android and Web."
+    },
+    "/users/{userId}/chatbot_conversations/{conversationId}": {
+      "schema": {
+        "$ref": "#/entities/ChatbotConversation"
+      },
+      "description": "User's Ana AI tutor conversations synced across Android and Web."
+    },
+    "/users/{userId}/chatbot_conversations/{conversationId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/ChatbotMessage"
+      },
+      "description": "Messages belonging to an Ana AI tutor conversation."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": {
+        "$ref": "#/entities/UserPreferences"
+      },
+      "description": "User's synced application preferences (doc ID 'app')."
+    }
+  }
+}

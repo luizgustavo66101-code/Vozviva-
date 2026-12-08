@@ -1,10 +1,8 @@
 package com.example.ui.components.settings
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -14,15 +12,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Exact visual identity for the Fluent Voice Settings area:
- * Deep navy background (#071426), frosted secondary surfaces (#0D2038),
- * crisp cyan (#69DFFF) and electric blue (#168BFF) accents, and high-contrast typography.
+ * Minimalist dark-navy Settings design tokens and flat-list row primitives for VozViva.
  */
 internal object SettingsPalette {
     val DeepNavyBg = Color(0xFF071426)
@@ -31,64 +28,19 @@ internal object SettingsPalette {
     val ElectricBlue = Color(0xFF168BFF)
     val TextPrimary = Color(0xFFF5FAFF)
     val TextSecondary = Color(0xFF8DAFCB)
+    val DestructiveRed = Color(0xFFFF6B73)
 
     val ScrimOverlay = Color(0xB8030A14)
-    val SubtleHairline = TextSecondary.copy(alpha = 0.13f)
-    val CardContainer = SecondarySurface.copy(alpha = 0.78f)
+    val SubtleHairline = TextSecondary.copy(alpha = 0.14f)
     val NestedContainer = DeepNavyBg.copy(alpha = 0.56f)
 
     val SheetSheenBrush = Brush.verticalGradient(
         colors = listOf(
-            SecondarySurface.copy(alpha = 0.42f),
+            SecondarySurface.copy(alpha = 0.35f),
             DeepNavyBg,
             Color(0xFF050F1D)
         )
     )
-
-    val GlassCardSheenBrush = Brush.verticalGradient(
-        colors = listOf(
-            CyanAccent.copy(alpha = 0.055f),
-            Color.Transparent,
-            DeepNavyBg.copy(alpha = 0.18f)
-        )
-    )
-
-    val DefaultGlassBorderBrush = Brush.verticalGradient(
-        colors = listOf(
-            CyanAccent.copy(alpha = 0.22f),
-            TextSecondary.copy(alpha = 0.10f)
-        )
-    )
-}
-
-@Composable
-internal fun SettingsGlassCard(
-    modifier: Modifier = Modifier,
-    borderBrush: Brush = SettingsPalette.DefaultGlassBorderBrush,
-    accentBorderColor: Color? = null,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val cardShape = RoundedCornerShape(20.dp)
-    val border = if (accentBorderColor != null) {
-        BorderStroke(0.9.dp, accentBorderColor)
-    } else {
-        BorderStroke(0.85.dp, borderBrush)
-    }
-
-    Card(
-        shape = cardShape,
-        colors = CardDefaults.cardColors(containerColor = SettingsPalette.CardContainer),
-        border = border,
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SettingsPalette.GlassCardSheenBrush),
-            content = content
-        )
-    }
 }
 
 @Composable
@@ -96,67 +48,162 @@ internal fun SettingsSectionLabel(
     title: String,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(
+            color = SettingsPalette.CyanAccent.copy(alpha = 0.85f),
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 11.sp,
+            letterSpacing = 1.1.sp
+        ),
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .padding(top = 18.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+internal fun SettingsListDivider(
+    modifier: Modifier = Modifier
+) {
+    HorizontalDivider(
+        thickness = 0.75.dp,
+        color = SettingsPalette.SubtleHairline,
+        modifier = modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+internal fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    rowTestTag: String,
+    switchTestTag: String,
+    modifier: Modifier = Modifier,
+    subtitleColor: Color = SettingsPalette.TextSecondary,
+    subtitleTestTag: String? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .testTag(rowTestTag)
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 12.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(SettingsPalette.CyanAccent.copy(alpha = 0.85f))
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = title.uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                color = SettingsPalette.TextSecondary,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 11.sp,
-                letterSpacing = 1.1.sp
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (checked) SettingsPalette.CyanAccent else SettingsPalette.TextSecondary,
+                modifier = Modifier.size(20.dp)
             )
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        color = SettingsPalette.TextPrimary,
+                        fontSize = 14.5.sp
+                    )
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = subtitleColor,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    ),
+                    modifier = if (subtitleTestTag != null) {
+                        Modifier.testTag(subtitleTestTag)
+                    } else {
+                        Modifier
+                    }
+                )
+            }
+        }
+        SettingsSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(switchTestTag)
         )
     }
 }
 
 @Composable
-internal fun SettingsIconBadge(
+internal fun SettingsActionRow(
+    title: String,
+    subtitle: String,
     icon: ImageVector,
-    isActive: Boolean = true,
-    size: Dp = 36.dp,
-    iconSize: Dp = 18.dp,
-    modifier: Modifier = Modifier
+    onClick: () -> Unit,
+    rowTestTag: String,
+    modifier: Modifier = Modifier,
+    iconTint: Color = SettingsPalette.TextSecondary,
+    titleColor: Color = SettingsPalette.TextPrimary,
+    trailing: (@Composable () -> Unit)? = null
 ) {
-    Box(
+    Row(
         modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(11.dp))
-            .background(
-                if (isActive) {
-                    SettingsPalette.ElectricBlue.copy(alpha = 0.18f)
-                } else {
-                    SettingsPalette.TextSecondary.copy(alpha = 0.10f)
-                }
-            )
-            .border(
-                width = 0.75.dp,
-                color = if (isActive) {
-                    SettingsPalette.CyanAccent.copy(alpha = 0.28f)
-                } else {
-                    SettingsPalette.TextSecondary.copy(alpha = 0.16f)
-                },
-                shape = RoundedCornerShape(11.dp)
-            ),
-        contentAlignment = Alignment.Center
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .testTag(rowTestTag)
+            .clickable { onClick() }
+            .padding(vertical = 12.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (isActive) SettingsPalette.CyanAccent else SettingsPalette.TextSecondary,
-            modifier = Modifier.size(iconSize)
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        color = titleColor,
+                        fontSize = 14.5.sp
+                    )
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = SettingsPalette.TextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp
+                    )
+                )
+            }
+        }
+        trailing?.invoke()
     }
 }
 
@@ -168,20 +215,12 @@ internal fun SettingsPillBadge(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(6.dp),
         color = if (isHighlighted) {
             accentColor.copy(alpha = 0.14f)
         } else {
             SettingsPalette.TextSecondary.copy(alpha = 0.12f)
         },
-        border = BorderStroke(
-            width = 0.75.dp,
-            color = if (isHighlighted) {
-                accentColor.copy(alpha = 0.34f)
-            } else {
-                SettingsPalette.TextSecondary.copy(alpha = 0.22f)
-            }
-        ),
         modifier = modifier
     ) {
         Text(
@@ -189,7 +228,7 @@ internal fun SettingsPillBadge(
             color = if (isHighlighted) accentColor else SettingsPalette.TextSecondary,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
         )
     }
 }
@@ -221,23 +260,14 @@ internal fun settingsRadioButtonColors() = RadioButtonDefaults.colors(
     unselectedColor = SettingsPalette.TextSecondary.copy(alpha = 0.75f)
 )
 
-@Composable
-internal fun settingsSliderColors() = SliderDefaults.colors(
-    thumbColor = SettingsPalette.CyanAccent,
-    activeTrackColor = SettingsPalette.ElectricBlue,
-    inactiveTrackColor = SettingsPalette.TextSecondary.copy(alpha = 0.22f),
-    activeTickColor = SettingsPalette.CyanAccent.copy(alpha = 0.45f),
-    inactiveTickColor = SettingsPalette.TextSecondary.copy(alpha = 0.18f)
-)
-
 internal fun settingsOptionContainerColor(selected: Boolean): Color =
-    if (selected) SettingsPalette.ElectricBlue.copy(alpha = 0.16f) else SettingsPalette.NestedContainer
+    if (selected) SettingsPalette.ElectricBlue.copy(alpha = 0.14f) else Color.Transparent
 
 internal fun settingsOptionBorder(selected: Boolean): BorderStroke = BorderStroke(
     width = if (selected) 1.dp else 0.75.dp,
     color = if (selected) {
         SettingsPalette.CyanAccent.copy(alpha = 0.55f)
     } else {
-        SettingsPalette.TextSecondary.copy(alpha = 0.15f)
+        SettingsPalette.TextSecondary.copy(alpha = 0.18f)
     }
 )

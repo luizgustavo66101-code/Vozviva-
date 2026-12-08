@@ -3,6 +3,7 @@ package com.example.ui
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,6 +11,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,16 +25,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -111,10 +114,30 @@ fun MainScreen(
             viewModel.translateImageFromUri(uri)
         }
     }
+    val getContentFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            showCameraOverlay = false
+            viewModel.translateImageFromUri(uri)
+        }
+    }
     val launchGalleryPicker: () -> Unit = {
-        photoPickerLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        try {
+            photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (_: Throwable) {
+            try {
+                getContentFallbackLauncher.launch("image/*")
+            } catch (_: Throwable) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.chat_image_gallery_unavailable),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     // Dedicated Full-Screen Language Selection when active
@@ -180,10 +203,17 @@ fun MainScreen(
         coroutineScope.launch { drawerState.close() }
     }
 
+    val isDrawerBlurActive = drawerState.isOpen || drawerState.targetValue == DrawerValue.Open
+    val drawerBackdropBlur by animateDpAsState(
+        targetValue = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isDrawerBlurActive) 18.dp else 0.dp,
+        animationSpec = tween(durationMillis = 200),
+        label = "main_drawer_backdrop_blur"
+    )
+
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = false,
-        scrimColor = Color(0xB8030A14),
+        gesturesEnabled = isDrawerBlurActive,
+        scrimColor = Color(0x7A000000),
         drawerContent = {
             HamburgerDrawerSheet(
                 isVoiceModeActive = uiState.mode != TranslationMode.TEXT,
@@ -230,6 +260,17 @@ fun MainScreen(
                 },
                 onCloseDrawer = {
                     coroutineScope.launch { drawerState.close() }
+                },
+                accountSync = uiState.accountSync,
+                onAccountClick = {
+                    coroutineScope.launch {
+                        drawerState.close()
+                        if (uiState.accountSync.isSignedIn) {
+                            showSettingsSheet = true
+                        } else {
+                            viewModel.signInWithGoogle(context)
+                        }
+                    }
                 }
             )
         }
@@ -237,7 +278,14 @@ fun MainScreen(
         Scaffold(
             modifier = modifier
                 .testTag("main_screen")
-                .fillMaxSize(),
+                .fillMaxSize()
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && drawerBackdropBlur > 0.dp) {
+                        Modifier.blur(drawerBackdropBlur, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                    } else {
+                        Modifier
+                    }
+                ),
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets.safeDrawing.exclude(WindowInsets.ime)
         ) { innerPadding ->
@@ -527,70 +575,6 @@ fun MainScreen(
                                     onDismiss = { viewModel.dismissEarphoneWarning() }
                                 )
 
-                                // API Key Missing / Demo Mode Notice Banner (only in Gemini Live mode)
-                                AnimatedVisibility(
-                                    visible = uiState.voiceEngine == com.example.data.model.VoiceEngine.GEMINI_LIVE && !uiState.hasValidApiKey,
-                                    enter = fadeIn() + expandVertically(),
-                                    exit = fadeOut() + shrinkVertically()
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = Color(0xFF261D10),
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFF9F0A).copy(alpha = 0.45f)),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 10.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable { showSettingsSheet = true }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFFFF9F0A).copy(alpha = 0.15f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.VpnKey,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFFFF9F0A),
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Modo Demonstração (Sem Chave)",
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color(0xFFFF9F0A),
-                                                        fontSize = 12.sp
-                                                    )
-                                                )
-                                                Text(
-                                                    text = "Toque aqui para inserir sua chave Gemini em Ajustes.",
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        color = Color.White.copy(alpha = 0.8f),
-                                                        fontSize = 11.sp
-                                                    )
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
-                                                contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.5f),
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
                                 // Error Notice banner (if network error or permission denied)
                                 AnimatedVisibility(
                                     visible = uiState.errorMessage != null,
@@ -869,7 +853,6 @@ fun MainScreen(
                         viewModel.translateCapturedBitmap(bitmap)
                     },
                     onOpenGallery = {
-                        showCameraOverlay = false
                         launchGalleryPicker()
                     },
                     onDismiss = {

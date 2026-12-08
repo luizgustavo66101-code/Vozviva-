@@ -82,6 +82,7 @@ class SpeechRecognizerManager(private val context: Context) {
     private var activeLanguageCode: String = "pt"
     private var isContinuousListening: Boolean = true
     private var enableAutoLanguageDetection: Boolean = false
+    private var activeAllowedLanguageTags: List<String> = emptyList()
     private var lastDetectedLanguageTag: String? = null
     @Volatile
     private var shouldKeepListening: Boolean = false
@@ -221,7 +222,7 @@ class SpeechRecognizerManager(private val context: Context) {
             if (isContinuousListening && isNormalSilence) {
                 consecutiveTransientErrors = 0
                 needsFreshRecognizer = false
-                scheduleRestart(250L, expectedSessionId = sessionId)
+                scheduleRestart(140L, expectedSessionId = sessionId)
             } else if (isContinuousListening && isContinuousTransient && consecutiveTransientErrors < MAX_CONSECUTIVE_TRANSIENT_RETRIES) {
                 consecutiveTransientErrors++
                 val backoffMs = when (consecutiveTransientErrors) {
@@ -301,7 +302,7 @@ class SpeechRecognizerManager(private val context: Context) {
                         lastActivitySource = "onResults(restarting)"
                     )
                 }
-                scheduleRestart(150L, expectedSessionId = sessionId)
+                scheduleRestart(90L, expectedSessionId = sessionId)
             } else {
                 shouldKeepListening = false
                 _isListening.value = false
@@ -388,13 +389,19 @@ class SpeechRecognizerManager(private val context: Context) {
     fun startListening(
         languageCode: String,
         continuous: Boolean,
-        autoDetectLanguage: Boolean = false
+        autoDetectLanguage: Boolean = false,
+        allowedLanguageTags: List<String> = emptyList()
     ) {
         runOnMainThread {
+            val normalizedAllowed = allowedLanguageTags
+                .filter { it.isNotBlank() }
+                .map { mapLanguageToTag(it) }
+                .distinct()
             val alreadyListeningSameConfig = shouldKeepListening &&
                 _isListening.value &&
                 activeLanguageCode == languageCode &&
                 enableAutoLanguageDetection == autoDetectLanguage &&
+                activeAllowedLanguageTags == normalizedAllowed &&
                 speechRecognizer != null &&
                 !needsFreshRecognizer &&
                 consecutiveTransientErrors == 0
@@ -402,6 +409,7 @@ class SpeechRecognizerManager(private val context: Context) {
             activeLanguageCode = languageCode
             isContinuousListening = continuous
             enableAutoLanguageDetection = autoDetectLanguage
+            activeAllowedLanguageTags = normalizedAllowed
             shouldKeepListening = true
 
             if (alreadyListeningSameConfig) {
@@ -459,6 +467,15 @@ class SpeechRecognizerManager(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, languageTag)
                 } else {
                     putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                    val allowedList = (listOf(languageTag) + activeAllowedLanguageTags)
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    if (allowedList.size >= 2) {
+                        putStringArrayListExtra(
+                            RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                            ArrayList(allowedList)
+                        )
+                    }
                 }
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)

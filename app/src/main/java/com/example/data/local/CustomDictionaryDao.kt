@@ -20,6 +20,15 @@ interface CustomDictionaryDao {
     )
     suspend fun findByPair(originalText: String, translatedText: String): CustomDictionaryEntity?
 
+    @Query("SELECT * FROM custom_dictionary_phrases ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllCustomPhrasesOnce(): List<CustomDictionaryEntity>
+
+    @Query("SELECT * FROM custom_dictionary_phrases WHERE id = :id LIMIT 1")
+    suspend fun getByIdOnce(id: Long): CustomDictionaryEntity?
+
+    @Query("UPDATE custom_dictionary_phrases SET pronunciation = :pronunciation WHERE id = :id")
+    suspend fun updatePronunciation(id: Long, pronunciation: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCustomPhrase(item: CustomDictionaryEntity): Long
 

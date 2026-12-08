@@ -15,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -23,9 +24,12 @@ class TranslationViewModelTest {
     private lateinit var app: Application
     private lateinit var viewModelStore: androidx.lifecycle.ViewModelStore
     private lateinit var viewModel: TranslationViewModel
+    private lateinit var previousLocale: Locale
 
     @Before
     fun setUp() {
+        previousLocale = Locale.getDefault()
+        Locale.setDefault(Locale("pt", "BR"))
         app = ApplicationProvider.getApplicationContext()
         val serviceIntent = android.content.Intent(android.speech.RecognitionService.SERVICE_INTERFACE)
         val resolveInfo = android.content.pm.ResolveInfo().apply {
@@ -38,6 +42,7 @@ class TranslationViewModelTest {
         shadowOf(app.packageManager).addResolveInfoForIntent(serviceIntent, resolveInfo)
         kotlinx.coroutines.runBlocking {
             com.example.data.local.HistoryAppearancePreferences(app).clear()
+            com.example.data.local.LanguagePreferences(app).clear()
             com.example.data.local.LongTextConfirmationPreferences(app).clear()
             com.example.data.local.TranslationNaturalizationPreferences(app).clear()
             com.example.data.local.VoicePreferences(app).clear()
@@ -57,6 +62,7 @@ class TranslationViewModelTest {
         viewModelStore.clear()
         kotlinx.coroutines.runBlocking {
             com.example.data.local.HistoryAppearancePreferences(app).clear()
+            com.example.data.local.LanguagePreferences(app).clear()
             com.example.data.local.LongTextConfirmationPreferences(app).clear()
             com.example.data.local.TranslationNaturalizationPreferences(app).clear()
             com.example.data.local.VoicePreferences(app).clear()
@@ -64,6 +70,7 @@ class TranslationViewModelTest {
             db.translationDao().clearAll()
             db.customDictionaryDao().clearAll()
         }
+        Locale.setDefault(previousLocale)
     }
 
     @Test
@@ -1124,6 +1131,94 @@ class TranslationViewModelTest {
     }
 
     @Test
+    fun `audio coordinator caches repeated neural speech offline and cancels pending chunk prefetch on stop`() {
+        val samplePcm = ByteArray(96) { i -> ((i * 5) % 100).toByte() }
+        val requestedChunks = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val playedChunks = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val chunk2Gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var online = true
+
+        val fakeNeuralTts = object : com.example.data.ai.ChatbotNeuralTtsService {
+            override suspend fun synthesizeFemaleSpeech(spokenText: String): Result<com.example.data.ai.ChatbotSynthesizedAudio> {
+                return synthesizeSpeech(spokenText, com.example.data.ai.FirebaseChatbotNeuralTtsService.FEMALE_VOICE_NAME)
+            }
+
+            override suspend fun synthesizeSpeech(
+                spokenText: String,
+                voiceName: String
+            ): Result<com.example.data.ai.ChatbotSynthesizedAudio> {
+                requestedChunks.add(spokenText)
+                if (spokenText.contains("Segunda parte")) {
+                    chunk2Gate.await()
+                }
+                return Result.success(
+                    com.example.data.ai.ChatbotSynthesizedAudio(
+                        rawBytes = samplePcm,
+                        mimeType = "audio/L16;rate=24000"
+                    )
+                )
+            }
+        }
+
+        val isolatedSystemTts = com.example.audio.TextToSpeechManager(app, isNetworkAvailable = { online })
+        val coordinator = com.example.audio.AudioSynthesisCoordinator(
+            context = app,
+            systemTts = isolatedSystemTts,
+            sherpaModelManager = viewModel.sherpaModelManager,
+            neuralTtsService = fakeNeuralTts,
+            isNetworkAvailable = { online }
+        )
+        coordinator.neuralAudioPlaybackOverride = { chunkText, _, _ ->
+            playedChunks.add(chunkText)
+        }
+
+        try {
+            coordinator.setTtsEngine(com.example.audio.TtsEngine.NATURAL_NEURAL)
+            coordinator.setVoiceGender(com.example.audio.VoiceGender.FEMALE)
+
+            // Short phrase: cached after first play, replays offline with 0 extra TTS calls
+            coordinator.speak("Bom dia!", "pt-BR")
+            val shortDeadline = System.currentTimeMillis() + 3_000L
+            while (playedChunks.size < 1 && System.currentTimeMillis() < shortDeadline) {
+                Thread.sleep(20L)
+                org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            }
+            assertEquals(1, requestedChunks.size)
+
+            online = false
+            coordinator.speak("Bom dia!", "pt-BR")
+            val replayDeadline = System.currentTimeMillis() + 3_000L
+            while (playedChunks.size < 2 && System.currentTimeMillis() < replayDeadline) {
+                Thread.sleep(20L)
+                org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            }
+            assertEquals("Cached replay must not issue another cloud TTS request", 1, requestedChunks.size)
+            assertEquals(2, playedChunks.size)
+
+            // Multi-sentence online translation: chunk 0 plays before chunk 1 resolves; stop() cancels cleanly
+            online = true
+            val longTranslation = "Primeira sentença curta e objetiva para abertura imediata. " +
+                "Segunda parte mais extensa que permanece aguardando síntese em segundo plano até a abertura do áudio terminar."
+            coordinator.speak(longTranslation, "pt-BR")
+            val chunk0Deadline = System.currentTimeMillis() + 3_000L
+            while (playedChunks.size < 3 && System.currentTimeMillis() < chunk0Deadline) {
+                Thread.sleep(20L)
+                org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            }
+            assertEquals(3, playedChunks.size)
+
+            coordinator.stop()
+            assertFalse(coordinator.isSpeaking.value)
+            chunk2Gate.complete(Unit)
+            Thread.sleep(60L)
+            org.robolectric.shadows.ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            assertEquals("Stopped stream must not play gated chunk 2", 3, playedChunks.size)
+        } finally {
+            coordinator.shutdown()
+        }
+    }
+
+    @Test
     fun `system TTS scorer ranks local high quality Brazilian voice above afs and unreachable network voices`() {
         val ptBr = java.util.Locale.forLanguageTag("pt-BR")
         val ptPt = java.util.Locale.forLanguageTag("pt-PT")
@@ -1177,5 +1272,162 @@ class TranslationViewModelTest {
         assertTrue("BR HD female voice must beat legacy afs voice", localScore > afsScore)
         assertTrue("pt-BR female voice must beat pt-PT voice when pt-BR requested", localScore > ptPtScore)
         assertTrue("Local offline voice must beat network-required voice when offline", localScore > offlineNetScore)
+    }
+
+    @Test
+    fun `system TTS fixes female-male substring bug, pins voices deterministically, and protects foreign language SYSTEM_DEFAULT`() {
+        val enUs = java.util.Locale.US
+        val ptBr = java.util.Locale.forLanguageTag("pt-BR")
+
+        val enFemaleNamed = android.speech.tts.Voice(
+            "en-us-female-local",
+            enUs,
+            android.speech.tts.Voice.QUALITY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+        val enWomanNamed = android.speech.tts.Voice(
+            "en-us-woman-local",
+            enUs,
+            android.speech.tts.Voice.QUALITY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+        val enMaleNamed = android.speech.tts.Voice(
+            "en-us-male-local",
+            enUs,
+            android.speech.tts.Voice.QUALITY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+        val ptDefaultVoice = android.speech.tts.Voice(
+            "pt-br-x-sfg-local",
+            ptBr,
+            android.speech.tts.Voice.QUALITY_VERY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+
+        // Tokenized matching must NOT misclassify "female"/"woman" as male
+        assertTrue(com.example.audio.TextToSpeechManager.isGenderMatchedVoice(enFemaleNamed, com.example.audio.VoiceGender.FEMALE))
+        assertFalse(com.example.audio.TextToSpeechManager.isGenderMatchedVoice(enFemaleNamed, com.example.audio.VoiceGender.MALE))
+        assertTrue(com.example.audio.TextToSpeechManager.isGenderMatchedVoice(enWomanNamed, com.example.audio.VoiceGender.FEMALE))
+        assertFalse(com.example.audio.TextToSpeechManager.isGenderMatchedVoice(enWomanNamed, com.example.audio.VoiceGender.MALE))
+        assertTrue(com.example.audio.TextToSpeechManager.isGenderMatchedVoice(enMaleNamed, com.example.audio.VoiceGender.MALE))
+        assertFalse(com.example.audio.TextToSpeechManager.isGenderMatchedVoice(enMaleNamed, com.example.audio.VoiceGender.FEMALE))
+
+        // SYSTEM_DEFAULT for English must NOT adopt a Portuguese device defaultVoice
+        val systemEnglishChoice = com.example.audio.TextToSpeechManager.selectDeterministicVoice(
+            voices = listOf(ptDefaultVoice, enMaleNamed, enFemaleNamed),
+            locale = enUs,
+            gender = com.example.audio.VoiceGender.SYSTEM_DEFAULT,
+            networkOnline = true,
+            defaultVoice = ptDefaultVoice
+        )
+        assertNotNull(systemEnglishChoice)
+        assertEquals("en", systemEnglishChoice?.locale?.language)
+
+        // SYSTEM_DEFAULT for Portuguese SHOULD keep device defaultVoice when language matches
+        val systemPortugueseChoice = com.example.audio.TextToSpeechManager.selectDeterministicVoice(
+            voices = listOf(ptDefaultVoice, enFemaleNamed),
+            locale = ptBr,
+            gender = com.example.audio.VoiceGender.SYSTEM_DEFAULT,
+            networkOnline = true,
+            defaultVoice = ptDefaultVoice
+        )
+        assertEquals(ptDefaultVoice.name, systemPortugueseChoice?.name)
+
+        // Deterministic voice pinning keeps exact same voice regardless of Set iteration order
+        val pinned = com.example.audio.TextToSpeechManager.selectDeterministicVoice(
+            voices = linkedSetOf(enWomanNamed, enFemaleNamed),
+            locale = enUs,
+            gender = com.example.audio.VoiceGender.FEMALE,
+            networkOnline = true,
+            pinnedVoiceName = enWomanNamed.name
+        )
+        assertEquals(enWomanNamed.name, pinned?.name)
+    }
+
+    @Test
+    fun `system TTS applies subtle pitch and rate calibration only for unmatched MALE fallback at default tuning`() {
+        val ptBr = java.util.Locale.forLanguageTag("pt-BR")
+        val femaleFallback = android.speech.tts.Voice(
+            "pt-br-x-sfg-local",
+            ptBr,
+            android.speech.tts.Voice.QUALITY_VERY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+        val trueMaleVoice = android.speech.tts.Voice(
+            "pt-br-x-ptd-local",
+            ptBr,
+            android.speech.tts.Voice.QUALITY_VERY_HIGH,
+            android.speech.tts.Voice.LATENCY_NORMAL,
+            false,
+            emptySet()
+        )
+
+        val fallbackCalibration = com.example.audio.TextToSpeechManager.resolveEffectiveSpeechTuning(
+            gender = com.example.audio.VoiceGender.MALE,
+            chosenVoice = femaleFallback,
+            requestedRate = 1.0f,
+            requestedPitch = 1.0f
+        )
+        assertEquals(0.98f, fallbackCalibration.rate, 0.001f)
+        assertEquals(0.86f, fallbackCalibration.pitch, 0.001f)
+
+        val nullVoiceCalibration = com.example.audio.TextToSpeechManager.resolveEffectiveSpeechTuning(
+            gender = com.example.audio.VoiceGender.MALE,
+            chosenVoice = null,
+            requestedRate = 1.0f,
+            requestedPitch = 1.0f
+        )
+        assertEquals(0.98f, nullVoiceCalibration.rate, 0.001f)
+        assertEquals(0.86f, nullVoiceCalibration.pitch, 0.001f)
+
+        val nativeMaleVoice = com.example.audio.TextToSpeechManager.resolveEffectiveSpeechTuning(
+            gender = com.example.audio.VoiceGender.MALE,
+            chosenVoice = trueMaleVoice,
+            requestedRate = 1.0f,
+            requestedPitch = 1.0f
+        )
+        assertEquals(1.0f, nativeMaleVoice.rate, 0.001f)
+        assertEquals(1.0f, nativeMaleVoice.pitch, 0.001f)
+
+        val customTuning = com.example.audio.TextToSpeechManager.resolveEffectiveSpeechTuning(
+            gender = com.example.audio.VoiceGender.MALE,
+            chosenVoice = femaleFallback,
+            requestedRate = 1.25f,
+            requestedPitch = 0.9f
+        )
+        assertEquals(1.25f, customTuning.rate, 0.001f)
+        assertEquals(0.9f, customTuning.pitch, 0.001f)
+
+        val femaleStandard = com.example.audio.TextToSpeechManager.resolveEffectiveSpeechTuning(
+            gender = com.example.audio.VoiceGender.FEMALE,
+            chosenVoice = femaleFallback,
+            requestedRate = 1.0f,
+            requestedPitch = 1.0f
+        )
+        assertEquals(1.0f, femaleStandard.rate, 0.001f)
+        assertEquals(1.0f, femaleStandard.pitch, 0.001f)
+    }
+
+    @Test
+    fun `clearAllLocalData empties history and resets chatbot state while preserving dictionary`() {
+        viewModel.onTextReceived("Frase salva para limpar")
+        viewModel.onTurnCompleted()
+        assertTrue(viewModel.uiState.value.history.isNotEmpty())
+
+        viewModel.clearAllLocalData()
+
+        assertTrue(viewModel.uiState.value.history.isEmpty())
+        assertTrue(viewModel.uiState.value.aiChatbot.messages.isEmpty())
+        assertEquals(150, viewModel.uiState.value.dictionaryPhrases.size)
     }
 }

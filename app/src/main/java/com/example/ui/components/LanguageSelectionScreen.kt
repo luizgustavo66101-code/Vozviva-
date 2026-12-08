@@ -34,10 +34,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.mlkit.BilateralLanguageResolver
 import com.example.data.model.AvailableLanguages
 import com.example.data.model.LanguagePickerTarget
 import com.example.data.model.SupportedLanguage
@@ -93,12 +96,24 @@ fun LanguageSelectionScreen(
         LanguagePickerTarget.DICTIONARY_SOURCE, LanguagePickerTarget.DICTIONARY_TARGET -> "Dicionário de frases offline"
     }
 
+    val supportsAutoDetect = target == LanguagePickerTarget.TEXT_SOURCE
     val isSearching = searchQuery.isNotBlank()
     val filteredLanguages = remember(searchQuery) {
         if (isSearching) {
             AvailableLanguages.list.filter { it.matchesQuery(searchQuery) }
         } else {
             emptyList()
+        }
+    }
+    val autoDetectMatchesSearch = remember(searchQuery, supportsAutoDetect) {
+        if (!supportsAutoDetect || !isSearching) {
+            false
+        } else {
+            val trimmed = searchQuery.trim().lowercase()
+            AvailableLanguages.AutoDetectLanguage.matchesQuery(trimmed) ||
+                trimmed.contains("globo") ||
+                trimmed.contains("detect") ||
+                trimmed.contains("auto")
         }
     }
 
@@ -273,9 +288,10 @@ fun LanguageSelectionScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (isSearching) {
+                    val totalResults = filteredLanguages.size + if (autoDetectMatchesSearch) 1 else 0
                     item {
                         Text(
-                            text = "${filteredLanguages.size} idiomas encontrados",
+                            text = "$totalResults idiomas encontrados",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 color = Color.White.copy(alpha = 0.6f),
                                 fontWeight = FontWeight.SemiBold,
@@ -285,7 +301,7 @@ fun LanguageSelectionScreen(
                         )
                     }
 
-                    if (filteredLanguages.isEmpty()) {
+                    if (totalResults == 0) {
                         item {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -320,6 +336,17 @@ fun LanguageSelectionScreen(
                             }
                         }
                     } else {
+                        if (autoDetectMatchesSearch) {
+                            item(key = "auto_detect_search_item") {
+                                AutoDetectLanguageItem(
+                                    isSelected = BilateralLanguageResolver.isAutoDetect(currentSelectedCode),
+                                    onSelect = {
+                                        triggerHaptic(40)
+                                        onSelectLanguage(AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE)
+                                    }
+                                )
+                            }
+                        }
                         items(filteredLanguages, key = { it.code }) { lang ->
                             LanguageListItem(
                                 language = lang,
@@ -342,6 +369,19 @@ fun LanguageSelectionScreen(
                         }
                     }
                 } else {
+                    if (supportsAutoDetect) {
+                        item(key = "auto_detect_source_item") {
+                            AutoDetectLanguageItem(
+                                isSelected = BilateralLanguageResolver.isAutoDetect(currentSelectedCode),
+                                onSelect = {
+                                    triggerHaptic(40)
+                                    onSelectLanguage(AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE)
+                                },
+                                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+                            )
+                        }
+                    }
+
                     // Section 1: Popular Languages
                     item {
                         Row(
@@ -907,6 +947,108 @@ private fun LanguageListItem(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoDetectLanguageItem(
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isSelected) AppleBlue.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = androidx.compose.foundation.BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) AppleBlue else Color.White.copy(alpha = 0.14f)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("lang_item_auto")
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onSelect() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(AppleBlue.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = AvailableLanguages.AutoDetectLanguage.flagEmoji, fontSize = 22.sp)
+            }
+
+            Spacer(modifier = Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(R.string.language_auto_detect_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = Color.White,
+                            fontSize = 15.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = AppleBlue.copy(alpha = 0.20f)
+                    ) {
+                        Text(
+                            text = "AUTO",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = AppleBlue,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp
+                            ),
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Text(
+                    text = stringResource(R.string.language_auto_detect_desc),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 12.sp
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (isSelected) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(AppleBlue),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Selecionado",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }

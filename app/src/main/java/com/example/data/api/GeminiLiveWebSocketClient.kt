@@ -50,18 +50,20 @@ class GeminiLiveWebSocketClient {
         foreignLanguageCode: String = configuredForeignLanguageCode,
         portugueseLanguageCode: String = configuredPortugueseLanguageCode
     ): String {
-        val foreignInfo = AvailableLanguages.find(
-            foreignLanguageCode.takeIf { !BilateralLanguageResolver.isPortuguese(it) }
-                ?: BilateralLanguageResolver.DEFAULT_FOREIGN_LANGUAGE
-        )
-        val ptInfo = AvailableLanguages.find(
-            portugueseLanguageCode.takeIf { BilateralLanguageResolver.isPortuguese(it) }
-                ?: BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE
-        )
+        val anchorCode = portugueseLanguageCode.takeIf { BilateralLanguageResolver.isSupported(it) }
+            ?: BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE
+        val partnerFallback = BilateralLanguageResolver.defaultPartnerForAnchor(anchorCode)
+        val partnerCode = foreignLanguageCode.takeIf {
+            BilateralLanguageResolver.isSupported(it) &&
+                !BilateralLanguageResolver.isSameBaseLanguage(it, anchorCode)
+        } ?: partnerFallback
+
+        val foreignInfo = AvailableLanguages.find(partnerCode)
+        val anchorInfo = AvailableLanguages.find(anchorCode)
         return "Você é um intérprete simultâneo bilateral profissional. " +
             "Sua única função é traduzir falas em tempo real em áudio com naturalidade e fidelidade:\n" +
-            "1. Quando ouvir Português (${ptInfo.nativeName} / ${ptInfo.code}), traduza imediatamente em áudio para ${foreignInfo.displayName} (${foreignInfo.nativeName} / ${foreignInfo.code}).\n" +
-            "2. Quando ouvir ${foreignInfo.displayName} (${foreignInfo.code}) ou qualquer outro idioma diferente de Português, traduza imediatamente em áudio para ${ptInfo.nativeName} (${ptInfo.code}).\n" +
+            "1. Quando ouvir ${anchorInfo.displayName} (${anchorInfo.nativeName} / ${anchorInfo.code}), traduza imediatamente em áudio para ${foreignInfo.displayName} (${foreignInfo.nativeName} / ${foreignInfo.code}).\n" +
+            "2. Quando ouvir ${foreignInfo.displayName} (${foreignInfo.code}) ou qualquer outro idioma diferente de ${anchorInfo.displayName}, traduza imediatamente em áudio para ${anchorInfo.nativeName} (${anchorInfo.code}).\n" +
             "Preserve o tom, a intenção e o contexto natural da conversa. Nunca responda ao falante, não explique, não comente e não adicione notas."
     }
 
@@ -70,32 +72,32 @@ class GeminiLiveWebSocketClient {
         portugueseLanguageCode: String = BilateralLanguageResolver.DEFAULT_PORTUGUESE_LANGUAGE,
         reconnectIfNeeded: Boolean = false
     ) {
-        val nextForeign = if (!BilateralLanguageResolver.isPortuguese(foreignLanguageCode) &&
-            BilateralLanguageResolver.isSupported(foreignLanguageCode)
-        ) {
-            AvailableLanguages.find(foreignLanguageCode).code
-        } else {
-            configuredForeignLanguageCode
-        }
-        val nextPt = if (BilateralLanguageResolver.isPortuguese(portugueseLanguageCode) &&
-            BilateralLanguageResolver.isSupported(portugueseLanguageCode)
-        ) {
+        val nextAnchor = if (BilateralLanguageResolver.isSupported(portugueseLanguageCode)) {
             AvailableLanguages.find(portugueseLanguageCode).code
         } else {
             configuredPortugueseLanguageCode
         }
+        val nextForeign = if (BilateralLanguageResolver.isSupported(foreignLanguageCode) &&
+            !BilateralLanguageResolver.isSameBaseLanguage(foreignLanguageCode, nextAnchor)
+        ) {
+            AvailableLanguages.find(foreignLanguageCode).code
+        } else if (!BilateralLanguageResolver.isSameBaseLanguage(configuredForeignLanguageCode, nextAnchor)) {
+            configuredForeignLanguageCode
+        } else {
+            BilateralLanguageResolver.defaultPartnerForAnchor(nextAnchor)
+        }
 
         val foreignBaseChanged = BilateralLanguageResolver.normalizeBaseCode(nextForeign) !=
             BilateralLanguageResolver.normalizeBaseCode(configuredForeignLanguageCode)
-        val ptChanged = !nextPt.equals(configuredPortugueseLanguageCode, ignoreCase = true)
+        val anchorChanged = !nextAnchor.equals(configuredPortugueseLanguageCode, ignoreCase = true)
 
         configuredForeignLanguageCode = nextForeign
-        configuredPortugueseLanguageCode = nextPt
+        configuredPortugueseLanguageCode = nextAnchor
 
-        if (reconnectIfNeeded && (foreignBaseChanged || ptChanged) &&
+        if (reconnectIfNeeded && (foreignBaseChanged || anchorChanged) &&
             _isConnected.value && hasValidApiKey && webSocket != null
         ) {
-            Log.d(TAG, "Reconnecting Gemini Live session to apply bilateral languages ($nextPt <-> $nextForeign)")
+            Log.d(TAG, "Reconnecting Gemini Live session to apply bilateral languages ($nextAnchor <-> $nextForeign)")
             disconnect()
             connect()
         }

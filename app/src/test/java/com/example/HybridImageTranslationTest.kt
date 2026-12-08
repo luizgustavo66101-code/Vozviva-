@@ -412,4 +412,86 @@ class HybridImageTranslationTest {
         composeTestRule.onNodeWithText("Texto detectado • Toque para traduzir").assertIsDisplayed()
         composeTestRule.onNodeWithText("EXIT ONLY • OPEN 24 HOURS").assertIsDisplayed()
     }
+
+    @Test
+    fun `tall screenshot target dimension preserves width while standard photos stay capped at 1920`() {
+        assertEquals(
+            ImagePreparationHelper.DEFAULT_MAX_DIMENSION_PX,
+            ImagePreparationHelper.resolveVisionMaxDimensionPx(4000, 3000)
+        )
+        assertEquals(
+            ImagePreparationHelper.MAX_TALL_SCREENSHOT_DIMENSION_PX,
+            ImagePreparationHelper.resolveVisionMaxDimensionPx(1080, 4800)
+        )
+
+        val tempFile = java.io.File(app.cacheDir, "test_gallery_tall.png")
+        try {
+            val tallBitmap = Bitmap.createBitmap(400, 1200, Bitmap.Config.ARGB_8888)
+            tempFile.outputStream().use { out ->
+                tallBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            val decoded = ImagePreparationHelper.decodeAndNormalizeUri(app, Uri.fromFile(tempFile))
+            assertNotNull(decoded)
+            assertEquals(400, decoded!!.width)
+            assertEquals(1200, decoded.height)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `auto detect translates OCR text using detected language and discards image results from history`() {
+        val testBitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        var capturedSourceArg: String? = null
+        viewModel.languageDetectorOverride = { _, _ -> "fr" }
+        viewModel.imageOcrOverride = { Result.success("Sortie de secours") }
+        viewModel.textTranslatorOverride = { _, sourceLang, _ ->
+            capturedSourceArg = sourceLang
+            Result.success("Saída de emergência")
+        }
+        viewModel.multimodalImageTranslatorOverride = {
+            Result.success(
+                ImageTranslationResult(
+                    extractedText = "Sortie de secours",
+                    translatedText = "Saída de emergência"
+                )
+            )
+        }
+        viewModel.selectSourceLanguage("auto")
+        viewModel.selectTargetLanguage("pt-BR")
+
+        viewModel.translateCapturedBitmap(testBitmap)
+
+        awaitCondition {
+            !viewModel.uiState.value.textTranslation.isProcessingImage &&
+                viewModel.uiState.value.textTranslation.translatedText == "Saída de emergência"
+        }
+
+        assertEquals("fr-FR", capturedSourceArg)
+        assertEquals("fr-FR", viewModel.uiState.value.textTranslation.detectedSourceLanguage)
+        assertTrue(viewModel.uiState.value.history.isEmpty())
+    }
+
+    @Test
+    fun `failed image decode restores prior typed draft instead of wiping user text`() {
+        viewModel.textTranslatorOverride = { _, _, _ -> Result.success("Olá") }
+        viewModel.onSourceTextChanged("Hello", ChatInputOrigin.TYPED)
+        awaitCondition {
+            viewModel.uiState.value.textTranslation.translatedText == "Olá"
+        }
+
+        viewModel.imageUriDecoderOverride = { null }
+        viewModel.translateImageFromUri(Uri.parse("content://media/external/images/media/999"))
+
+        awaitCondition {
+            !viewModel.uiState.value.textTranslation.isProcessingImage &&
+                viewModel.uiState.value.textTranslation.errorMessage != null
+        }
+
+        val state = viewModel.uiState.value.textTranslation
+        assertEquals("Hello", state.sourceText)
+        assertEquals("Olá", state.translatedText)
+        assertTrue(state.errorMessage?.contains("imagem", ignoreCase = true) == true)
+        assertTrue(viewModel.uiState.value.history.isEmpty())
+    }
 }

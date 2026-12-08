@@ -4,6 +4,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.font.FontWeight
 import com.example.audio.ChatbotAudioDspProcessor
+import com.example.audio.NeuralAudioCache
+import com.example.audio.ProcessedPcmAudio
+import com.example.audio.SpeechChunkPlanner
 import com.example.data.ai.AiChatbotRequest
 import com.example.data.ai.ChatbotMessage
 import com.example.data.ai.ChatbotRole
@@ -287,6 +290,49 @@ class ChatbotV2ComponentsTest {
             "DestructiveRed on ErrorSurface must be >= 4.5",
             ChatbotContrastUtils.contrastRatio(ChatbotRefPalette.DestructiveRed, ChatbotRefPalette.ErrorSurface) >= 4.5
         )
+    }
+
+    @Test
+    fun `speech chunk planner keeps short texts intact and splits long multi-sentence texts cleanly`() {
+        val shortText = "Em inglês, 'break a leg' significa desejar boa sorte antes de uma apresentação."
+        assertEquals(listOf(shortText), SpeechChunkPlanner.planChunks(shortText))
+
+        val longReply = "Oi! Essa expressão é muito comum no teatro e no cinema em inglês. " +
+            "Antigamente, desejar boa sorte diretamente era visto como azar nos bastidores, então os atores criaram o oposto. " +
+            "Hoje você pode usar em reuniões importantes ou entrevistas também."
+        val chunks = SpeechChunkPlanner.planChunks(longReply)
+        assertTrue("Expected at least 2 chunks for long reply, got ${chunks.size}", chunks.size >= 2)
+        assertTrue(
+            "Opening chunk must be concise (<= ${SpeechChunkPlanner.MAX_OPENING_CHUNK_CHARS} chars), was ${chunks.first().length}",
+            chunks.first().length <= SpeechChunkPlanner.MAX_OPENING_CHUNK_CHARS
+        )
+        assertEquals(longReply, chunks.joinToString(" "))
+    }
+
+    @Test
+    fun `neural audio cache normalizes keys, evicts LRU entries under byte budget, and combines PCM chunks`() {
+        val cache = NeuralAudioCache(maxSizeBytes = 2048)
+        val audio1 = ProcessedPcmAudio(ByteArray(600) { 1 }, 24_000, 1, 12)
+        val audio2 = ProcessedPcmAudio(ByteArray(600) { 2 }, 24_000, 1, 12)
+        val audio3 = ProcessedPcmAudio(ByteArray(600) { 3 }, 24_000, 1, 12)
+        val audio4 = ProcessedPcmAudio(ByteArray(600) { 4 }, 24_000, 1, 12)
+
+        cache.put("Aoede", "  Bom   dia!  ", audio1)
+        assertNotNull(cache.get("aoede", "Bom dia!"))
+
+        cache.put("Aoede", "segunda frase", audio2)
+        cache.put("Aoede", "terceira frase", audio3)
+        // Touch first entry so it stays hot while second becomes LRU
+        assertNotNull(cache.get("Aoede", "Bom dia!"))
+        cache.put("Aoede", "quarta frase", audio4)
+
+        assertNotNull("Hot first entry should still be cached", cache.get("Aoede", "Bom dia!"))
+        assertNull("Least-recently-used second entry should be evicted", cache.get("Aoede", "segunda frase"))
+
+        val combined = NeuralAudioCache.combinePcmChunks(listOf(audio1, audio2))
+        assertNotNull(combined)
+        assertEquals(1200, combined!!.pcm16Bytes.size)
+        assertEquals(24L, combined.durationMs)
     }
 
     private fun rms(audio: FloatArray): Double {

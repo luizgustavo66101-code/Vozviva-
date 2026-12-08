@@ -1,0 +1,412 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything unless explicitly permitted
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared security helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Entity validation helpers
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             isValidOptionalString(data, 'displayName', 120) &&
+             isValidOptionalString(data, 'email', 254) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSavedTranslation(data) {
+      return data.originalText is string &&
+             data.originalText.size() >= 1 &&
+             data.originalText.size() <= 8000 &&
+             data.translatedText is string &&
+             data.translatedText.size() >= 1 &&
+             data.translatedText.size() <= 8000 &&
+             isValidOptionalString(data, 'pronunciation', 8000) &&
+             data.sourceLanguage is string &&
+             data.sourceLanguage.size() >= 1 &&
+             data.sourceLanguage.size() <= 32 &&
+             data.targetLanguage is string &&
+             data.targetLanguage.size() >= 1 &&
+             data.targetLanguage.size() <= 32 &&
+             data.detectedLanguage is string &&
+             data.detectedLanguage.size() >= 1 &&
+             data.detectedLanguage.size() <= 64 &&
+             data.clientCreatedAtMs is int &&
+             data.clientCreatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDictionaryPhrase(data) {
+      return data.originalText is string &&
+             data.originalText.size() >= 1 &&
+             data.originalText.size() <= 2000 &&
+             data.translatedText is string &&
+             data.translatedText.size() >= 1 &&
+             data.translatedText.size() <= 2000 &&
+             data.pronunciation is string &&
+             data.pronunciation.size() <= 2000 &&
+             data.sourceLanguage is string &&
+             data.sourceLanguage.size() >= 1 &&
+             data.sourceLanguage.size() <= 32 &&
+             data.targetLanguage is string &&
+             data.targetLanguage.size() >= 1 &&
+             data.targetLanguage.size() <= 32 &&
+             data.clientCreatedAtMs is int &&
+             data.clientCreatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatbotConversation(data) {
+      return data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.pinned is bool &&
+             data.clientCreatedAtMs is int &&
+             data.clientCreatedAtMs >= 0 &&
+             data.clientUpdatedAtMs is int &&
+             data.clientUpdatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatbotMessage(data) {
+      return data.role is string &&
+             data.role in ['USER', 'ASSISTANT'] &&
+             data.text is string &&
+             data.text.size() >= 1 &&
+             data.text.size() <= 16000 &&
+             data.orderIndex is int &&
+             data.orderIndex >= 0 &&
+             data.clientCreatedAtMs is int &&
+             data.clientCreatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserPreferences(data) {
+      return isValidOptionalString(data, 'voiceSource', 32) &&
+             isValidOptionalString(data, 'voiceTarget', 32) &&
+             isValidOptionalString(data, 'voiceAnchor', 32) &&
+             isValidOptionalString(data, 'voiceLastPartner', 32) &&
+             isValidOptionalString(data, 'textSource', 32) &&
+             isValidOptionalString(data, 'textTarget', 32) &&
+             isValidOptionalString(data, 'textAnchor', 32) &&
+             isValidOptionalString(data, 'textLastPartner', 32) &&
+             data.voiceGender is string &&
+             data.voiceGender in ['FEMALE', 'MALE'] &&
+             data.speechRate is number &&
+             data.speechRate >= 0.5 &&
+             data.speechRate <= 2.0 &&
+             data.speechPitch is number &&
+             data.speechPitch >= 0.5 &&
+             data.speechPitch <= 1.5 &&
+             data.autoSpeakVoiceTranslation is bool &&
+             data.naturalizeTranslationEnabled is bool &&
+             data.confirmLongTextEnabled is bool &&
+             data.confirmLongTextLimit is int &&
+             data.confirmLongTextLimit >= 100 &&
+             data.confirmLongTextLimit <= 1000 &&
+             data.historyGlassEnabled is bool &&
+             data.clientUpdatedAtMs is int &&
+             data.clientUpdatedAtMs >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // 1. User account root document (PII strictly isolated to owner)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 2. Saved (starred) translations
+      match /saved_translations/{translationId} {
+        allow get: if isOwner(userId) && isValidId(translationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(translationId) &&
+                         incoming().keys().hasAll([
+                           'originalText',
+                           'translatedText',
+                           'sourceLanguage',
+                           'targetLanguage',
+                           'detectedLanguage',
+                           'clientCreatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'originalText',
+                           'translatedText',
+                           'pronunciation',
+                           'sourceLanguage',
+                           'targetLanguage',
+                           'detectedLanguage',
+                           'clientCreatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         isValidSavedTranslation(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(translationId) &&
+                         isValidSavedTranslation(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'pronunciation',
+                           'detectedLanguage',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(translationId);
+      }
+
+      // 3. Custom dictionary phrases
+      match /dictionary_phrases/{phraseId} {
+        allow get: if isOwner(userId) && isValidId(phraseId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(phraseId) &&
+                         incoming().keys().hasAll([
+                           'originalText',
+                           'translatedText',
+                           'pronunciation',
+                           'sourceLanguage',
+                           'targetLanguage',
+                           'clientCreatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'originalText',
+                           'translatedText',
+                           'pronunciation',
+                           'sourceLanguage',
+                           'targetLanguage',
+                           'clientCreatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         isValidDictionaryPhrase(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(phraseId) &&
+                         isValidDictionaryPhrase(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'pronunciation',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(phraseId);
+      }
+
+      // 4. Ana AI chatbot conversations
+      match /chatbot_conversations/{conversationId} {
+        allow get: if isOwner(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         incoming().keys().hasAll([
+                           'title',
+                           'pinned',
+                           'clientCreatedAtMs',
+                           'clientUpdatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'title',
+                           'pinned',
+                           'clientCreatedAtMs',
+                           'clientUpdatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         isValidChatbotConversation(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         isValidChatbotConversation(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title',
+                           'pinned',
+                           'clientUpdatedAtMs',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(conversationId);
+
+        // 5. Messages inside an Ana conversation
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(conversationId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(conversationId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll([
+                             'role',
+                             'text',
+                             'orderIndex',
+                             'clientCreatedAtMs',
+                             'createdAt',
+                             'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'role',
+                             'text',
+                             'orderIndex',
+                             'clientCreatedAtMs',
+                             'createdAt',
+                             'updatedAt'
+                           ]) &&
+                           isValidChatbotMessage(incoming()) &&
+                           existsAfter(/databases/$(database)/documents/users/$(userId)/chatbot_conversations/$(conversationId));
+
+          allow update: if isOwner(userId) &&
+                           isValidId(conversationId) &&
+                           isValidId(messageId) &&
+                           isValidChatbotMessage(incoming()) &&
+                           incoming().role == existing().role &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'text',
+                             'orderIndex',
+                             'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+
+      // 6. Synced user preferences (single document 'app')
+      match /preferences/{prefId} {
+        allow get: if isOwner(userId) && prefId == 'app';
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         prefId == 'app' &&
+                         incoming().keys().hasAll([
+                           'voiceGender',
+                           'speechRate',
+                           'speechPitch',
+                           'autoSpeakVoiceTranslation',
+                           'naturalizeTranslationEnabled',
+                           'confirmLongTextEnabled',
+                           'confirmLongTextLimit',
+                           'historyGlassEnabled',
+                           'clientUpdatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'voiceSource',
+                           'voiceTarget',
+                           'voiceAnchor',
+                           'voiceLastPartner',
+                           'textSource',
+                           'textTarget',
+                           'textAnchor',
+                           'textLastPartner',
+                           'voiceGender',
+                           'speechRate',
+                           'speechPitch',
+                           'autoSpeakVoiceTranslation',
+                           'naturalizeTranslationEnabled',
+                           'confirmLongTextEnabled',
+                           'confirmLongTextLimit',
+                           'historyGlassEnabled',
+                           'clientUpdatedAtMs',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         isValidUserPreferences(incoming());
+
+        allow update: if isOwner(userId) &&
+                         prefId == 'app' &&
+                         isValidUserPreferences(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'voiceSource',
+                           'voiceTarget',
+                           'voiceAnchor',
+                           'voiceLastPartner',
+                           'textSource',
+                           'textTarget',
+                           'textAnchor',
+                           'textLastPartner',
+                           'voiceGender',
+                           'speechRate',
+                           'speechPitch',
+                           'autoSpeakVoiceTranslation',
+                           'naturalizeTranslationEnabled',
+                           'confirmLongTextEnabled',
+                           'confirmLongTextLimit',
+                           'historyGlassEnabled',
+                           'clientUpdatedAtMs',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && prefId == 'app';
+      }
+    }
+  }
+}

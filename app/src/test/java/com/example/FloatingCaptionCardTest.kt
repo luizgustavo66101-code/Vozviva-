@@ -326,4 +326,50 @@ class FloatingCaptionCardTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("translated_jump_to_live_btn").assertDoesNotExist()
     }
+
+    @Test
+    fun `secondary action icons fade out while status is LISTENING and reappear on IDLE`() {
+        var currentStatus by mutableStateOf(TranslationStatus.LISTENING)
+
+        composeTestRule.setContent {
+            VozVivaTheme {
+                FloatingCaptionCard(
+                    originalText = "Bom dia",
+                    translatedText = "Good morning",
+                    status = currentStatus,
+                    sourceLang = "pt-BR",
+                    targetLang = "en-US",
+                    onOpenHistory = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(300L)
+        composeTestRule.waitForIdle()
+
+        // Language pills and live speech/translation text remain visible during speech
+        composeTestRule.onNodeWithTag("voice_source_lang_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_target_lang_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Bom dia").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Good morning").assertIsDisplayed()
+
+        // Secondary action icons & history link are hidden while actively listening
+        composeTestRule.onNodeWithTag("voice_swap_languages_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("speak_translation_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("copy_translation_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_save_voice_translation").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Ver Histórico").assertDoesNotExist()
+
+        // Return to IDLE -> secondary controls reappear
+        currentStatus = TranslationStatus.IDLE
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(300L)
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("voice_swap_languages_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("speak_translation_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("copy_translation_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_save_voice_translation").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ver Histórico").assertIsDisplayed()
+    }
 }

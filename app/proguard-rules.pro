@@ -2,21 +2,10 @@
 -keepattributes SourceFile,LineNumberTable
 -keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
 
-# Moshi & Kotlin metadata / generated adapters
+# Kotlin metadata
 -keep class kotlin.Metadata { *; }
--keepclassmembers class * {
-    @com.squareup.moshi.JsonClass *;
-}
--keepclassmembers class **JsonAdapter {
-    public <init>(...);
-}
 
-# Retrofit / OkHttp
--dontwarn retrofit2.**
--keepattributes Exceptions
--keepclasseswithmembers class * {
-    @retrofit2.http.* <methods>;
-}
+# OkHttp
 -dontwarn okhttp3.**
 -dontwarn okio.**
 
@@ -25,9 +14,9 @@
 -keep @androidx.room.Entity class *
 -dontwarn androidx.room.paging.**
 
-# ML Kit Translate
--keep class com.google.mlkit.nl.translate.** { *; }
--dontwarn com.google.mlkit.nl.translate.**
+# ML Kit (Translate, Text Recognition, Language ID)
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
 
 # Firebase AI Logic & App Check
 -keep class com.google.firebase.ai.** { *; }

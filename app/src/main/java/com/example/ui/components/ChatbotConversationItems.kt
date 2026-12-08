@@ -414,7 +414,7 @@ internal fun ChatbotConversationsSideDrawer(
         Brush.verticalGradient(
             colors = listOf(
                 ChatbotRefPalette.DrawerSpecularBorderTop,
-                ChatbotRefPalette.SubtleBorder,
+                Color.White.copy(alpha = 0.14f),
                 ChatbotRefPalette.DrawerSpecularBorderBottom
             )
         )
@@ -459,18 +459,17 @@ internal fun ChatbotConversationsSideDrawer(
             }
             .testTag("chatbot_conversations_panel")
     ) {
-        // Isolated frosted glass background layer (blur applies only behind foreground content)
+        val isBlurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .then(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Modifier.blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                .background(
+                    if (isBlurSupported) {
+                        ChatbotRefPalette.DrawerFrostedBase
                     } else {
-                        Modifier
+                        ChatbotRefPalette.DrawerFrostedFallbackBg
                     }
                 )
-                .background(ChatbotRefPalette.DrawerFrostedBase)
                 .background(frostedOverlayBrush)
         )
 
@@ -538,8 +537,8 @@ internal fun ChatbotConversationsSideDrawer(
             // Section 1: Novo chat (always first)
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = ChatbotRefPalette.VibrantBlue.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, ChatbotRefPalette.ElectricBlueText.copy(alpha = 0.45f)),
+                color = Color.White.copy(alpha = 0.11f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -561,7 +560,7 @@ internal fun ChatbotConversationsSideDrawer(
                     Icon(
                         imageVector = Lucide.SquarePen,
                         contentDescription = null,
-                        tint = ChatbotRefPalette.ElectricBlueText,
+                        tint = ChatbotRefPalette.TextPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
@@ -575,7 +574,7 @@ internal fun ChatbotConversationsSideDrawer(
             }
 
             HorizontalDivider(
-                color = ChatbotRefPalette.HairlineDivider,
+                color = Color.White.copy(alpha = 0.12f),
                 thickness = 0.85.dp
             )
 
@@ -694,16 +693,16 @@ private fun ChatbotDrawerConversationRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (isActive) {
-            ChatbotRefPalette.VibrantBlue.copy(alpha = 0.20f)
+            Color.White.copy(alpha = 0.15f)
         } else {
-            ChatbotRefPalette.ComposerSurface.copy(alpha = 0.72f)
+            Color.White.copy(alpha = 0.05f)
         },
         border = BorderStroke(
             width = 1.dp,
             color = if (isActive) {
-                ChatbotRefPalette.ElectricBlueText.copy(alpha = 0.70f)
+                Color.White.copy(alpha = 0.34f)
             } else {
-                ChatbotRefPalette.SubtleBorder.copy(alpha = 0.85f)
+                Color.White.copy(alpha = 0.10f)
             }
         ),
         modifier = Modifier

@@ -433,7 +433,7 @@ class TranslationNaturalizationTest {
         assertFalse(prefs.isNaturalizeTranslationEnabled.first())
 
         // Close Settings and check + menu switch is synced OFF with manual hint
-        composeTestRule.onNodeWithText("Concluído").performClick()
+        composeTestRule.onNodeWithTag("settings_close_button").performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("btn_composer_plus_menu").performClick()

@@ -113,6 +113,71 @@ class TranslationHistoryRepository(
         translationDao.clearAll()
     }
 
+    suspend fun getSavedTranslationsOnce(): List<TranslationItem> = withContext(ioDispatcher) {
+        translationDao.getSavedTranslationsOnce().map { it.toDomainModel() }
+    }
+
+    suspend fun getByIdOnce(databaseId: Long): TranslationItem? = withContext(ioDispatcher) {
+        if (databaseId <= 0L) null else translationDao.getByIdOnce(databaseId)?.toDomainModel()
+    }
+
+    suspend fun upsertSavedFromCloud(
+        originalText: String,
+        translatedText: String,
+        pronunciation: String?,
+        sourceLanguage: String,
+        targetLanguage: String,
+        detectedLanguage: String,
+        timestampMs: Long,
+        matchesDocId: (TranslationItem) -> Boolean
+    ): Long = withContext(ioDispatcher) {
+        val cleanOrig = originalText.trim()
+        val cleanTrans = translatedText.trim()
+        if (cleanOrig.isEmpty() || cleanTrans.isEmpty()) return@withContext -1L
+        val cleanPron = pronunciation?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanDetected = detectedLanguage.trim().ifBlank { "Detectado" }
+
+        val existing = translationDao.getAllTranslationsOnce()
+            .map { it.toDomainModel() }
+            .firstOrNull(matchesDocId)
+
+        if (existing != null) {
+            val resolvedPron = cleanPron ?: existing.pronunciation
+            val resolvedDetected = cleanDetected.ifBlank { existing.detectedLanguage }
+            if (!existing.isSaved || resolvedPron != existing.pronunciation || resolvedDetected != existing.detectedLanguage) {
+                translationDao.updateCloudSyncedFields(
+                    id = existing.databaseId,
+                    pronunciation = resolvedPron,
+                    detectedLanguage = resolvedDetected,
+                    isSaved = true
+                )
+            }
+            return@withContext existing.databaseId
+        }
+
+        translationDao.insertTranslation(
+            TranslationEntity(
+                originalText = cleanOrig,
+                translatedText = cleanTrans,
+                pronunciation = cleanPron,
+                sourceLanguage = sourceLanguage.ifBlank { "auto" },
+                targetLanguage = targetLanguage.ifBlank { "en" },
+                detectedLanguage = cleanDetected,
+                timestamp = timestampMs.takeIf { it > 0L } ?: nowProvider(),
+                isSaved = true
+            )
+        )
+    }
+
+    suspend fun deleteSavedByMatcher(matchesDocId: (TranslationItem) -> Boolean): List<Long> =
+        withContext(ioDispatcher) {
+            val matching = translationDao.getSavedTranslationsOnce()
+                .map { it.toDomainModel() }
+                .filter(matchesDocId)
+            matching.forEach { translationDao.deleteById(it.databaseId) }
+            matching.map { it.databaseId }
+        }
+
     private fun TranslationEntity.toDomainModel(): TranslationItem = TranslationItem(
         id = id.toString(),
         databaseId = id,

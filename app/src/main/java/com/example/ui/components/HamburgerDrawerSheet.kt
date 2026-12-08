@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,8 +13,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
@@ -21,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -31,20 +36,32 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.cloud.AccountSyncUiState
 
 private object DrawerPalette {
-    val DeepNavyBg = Color(0xFF071426)
-    val SecondarySurface = Color(0xFF0D2038)
+    val FrostedBase = Color(0xA816181D)
+    val FrostedFallbackBg = Color(0xED16181D)
+    val GlassCardSurface = Color(0x14FFFFFF)
+    val SelectedGlassSurface = Color(0x26FFFFFF)
+    val IconContainerSurface = Color(0x14FFFFFF)
+    val SpecularEdge = Color(0x38FFFFFF)
     val CyanAccent = Color(0xFF69DFFF)
-    val ElectricBlue = Color(0xFF168BFF)
-    val TextPrimary = Color(0xFFF5FAFF)
-    val TextSecondary = Color(0xFF8DAFCB)
-    val Hairline = TextSecondary.copy(alpha = 0.14f)
+    val TextPrimary = Color(0xFFF5F6F8)
+    val TextSecondary = Color(0xFFB4BAC5)
+    val Hairline = Color.White.copy(alpha = 0.12f)
+
+    val FrostedSheenBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color(0x26FFFFFF),
+            Color(0x0CFFFFFF),
+            Color(0x220A0B0E)
+        )
+    )
 
     val HighlightCardBrush = Brush.linearGradient(
         colors = listOf(
-            ElectricBlue.copy(alpha = 0.24f),
-            CyanAccent.copy(alpha = 0.12f)
+            Color.White.copy(alpha = 0.14f),
+            Color.White.copy(alpha = 0.05f)
         )
     )
 }
@@ -59,16 +76,37 @@ fun HamburgerDrawerSheet(
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseDrawer: () -> Unit,
+    accountSync: AccountSyncUiState = AccountSyncUiState(),
+    onAccountClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val containerColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        DrawerPalette.FrostedBase
+    } else {
+        DrawerPalette.FrostedFallbackBg
+    }
+
     ModalDrawerSheet(
-        drawerContainerColor = DrawerPalette.DeepNavyBg,
+        drawerContainerColor = containerColor,
         drawerContentColor = DrawerPalette.TextPrimary,
         windowInsets = WindowInsets.safeDrawing,
         modifier = modifier
             .widthIn(max = 320.dp)
             .testTag("hamburger_drawer_sheet")
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(DrawerPalette.FrostedSheenBrush)
+                .drawBehind {
+                    drawLine(
+                        color = DrawerPalette.SpecularEdge,
+                        start = Offset(size.width - 0.5.dp.toPx(), 0f),
+                        end = Offset(size.width - 0.5.dp.toPx(), size.height),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -130,8 +168,8 @@ fun HamburgerDrawerSheet(
             // Highlighted Free AI Chatbot Entry
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = DrawerPalette.SecondarySurface,
-                border = BorderStroke(1.dp, DrawerPalette.CyanAccent.copy(alpha = 0.45f)),
+                color = DrawerPalette.GlassCardSurface,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 64.dp)
@@ -151,10 +189,10 @@ fun HamburgerDrawerSheet(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(DrawerPalette.ElectricBlue.copy(alpha = 0.25f))
+                            .background(Color.White.copy(alpha = 0.10f))
                             .border(
                                 width = 0.8.dp,
-                                color = DrawerPalette.CyanAccent.copy(alpha = 0.45f),
+                                color = Color.White.copy(alpha = 0.28f),
                                 shape = RoundedCornerShape(12.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -162,7 +200,7 @@ fun HamburgerDrawerSheet(
                         Icon(
                             imageVector = Icons.Outlined.AutoAwesome,
                             contentDescription = null,
-                            tint = DrawerPalette.CyanAccent,
+                            tint = DrawerPalette.TextPrimary,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -244,6 +282,16 @@ fun HamburgerDrawerSheet(
                 tag = "menu_item_nav_settings",
                 onClick = onOpenSettings
             )
+
+            Spacer(modifier = Modifier.height(4.dp))
+            HorizontalDivider(color = DrawerPalette.Hairline, thickness = 0.8.dp)
+            Spacer(modifier = Modifier.height(2.dp))
+
+            DrawerAccountCard(
+                accountSync = accountSync,
+                onClick = onAccountClick
+            )
+        }
         }
     }
 }
@@ -260,16 +308,16 @@ private fun DrawerNavRow(
     Surface(
         shape = RoundedCornerShape(15.dp),
         color = if (selected) {
-            DrawerPalette.ElectricBlue.copy(alpha = 0.16f)
+            DrawerPalette.SelectedGlassSurface
         } else {
-            DrawerPalette.SecondarySurface.copy(alpha = 0.56f)
+            Color.White.copy(alpha = 0.05f)
         },
         border = BorderStroke(
             width = if (selected) 0.95.dp else 0.75.dp,
             color = if (selected) {
-                DrawerPalette.CyanAccent.copy(alpha = 0.48f)
+                Color.White.copy(alpha = 0.32f)
             } else {
-                DrawerPalette.TextSecondary.copy(alpha = 0.14f)
+                Color.White.copy(alpha = 0.10f)
             }
         ),
         modifier = Modifier
@@ -292,9 +340,9 @@ private fun DrawerNavRow(
                     .clip(RoundedCornerShape(10.dp))
                     .background(
                         if (selected) {
-                            DrawerPalette.ElectricBlue.copy(alpha = 0.22f)
+                            Color.White.copy(alpha = 0.16f)
                         } else {
-                            DrawerPalette.DeepNavyBg.copy(alpha = 0.65f)
+                            DrawerPalette.IconContainerSurface
                         }
                     ),
                 contentAlignment = Alignment.Center
@@ -302,7 +350,7 @@ private fun DrawerNavRow(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (selected) DrawerPalette.CyanAccent else DrawerPalette.TextSecondary,
+                    tint = if (selected) DrawerPalette.TextPrimary else DrawerPalette.TextSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -319,6 +367,108 @@ private fun DrawerNavRow(
                 Text(
                     text = subtitle,
                     color = DrawerPalette.TextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerAccountCard(
+    accountSync: AccountSyncUiState,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (accountSync.isSignedIn) {
+            DrawerPalette.CyanAccent.copy(alpha = 0.10f)
+        } else {
+            DrawerPalette.GlassCardSurface
+        },
+        border = BorderStroke(
+            width = 0.85.dp,
+            color = if (accountSync.isSignedIn) {
+                DrawerPalette.CyanAccent.copy(alpha = 0.32f)
+            } else {
+                Color.White.copy(alpha = 0.14f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("drawer_account_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (accountSync.isSignedIn) {
+                            DrawerPalette.CyanAccent.copy(alpha = 0.18f)
+                        } else {
+                            DrawerPalette.IconContainerSurface
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (accountSync.isSignedIn) {
+                        Icons.Outlined.CloudDone
+                    } else {
+                        Icons.Outlined.AccountCircle
+                    },
+                    contentDescription = null,
+                    tint = if (accountSync.isSignedIn) {
+                        DrawerPalette.CyanAccent
+                    } else {
+                        DrawerPalette.TextSecondary
+                    },
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (accountSync.isSignedIn) {
+                        accountSync.displayName?.takeIf { it.isNotBlank() }
+                            ?: accountSync.email?.takeIf { it.isNotBlank() }
+                            ?: stringResource(R.string.account_signed_in_fallback_name)
+                    } else {
+                        stringResource(R.string.account_drawer_sign_in_title)
+                    },
+                    color = DrawerPalette.TextPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (accountSync.isSignedIn) {
+                        when {
+                            accountSync.isSyncing -> stringResource(R.string.account_drawer_syncing_badge)
+                            !accountSync.email.isNullOrBlank() -> accountSync.email
+                            else -> stringResource(R.string.account_drawer_synced_badge)
+                        }
+                    } else {
+                        stringResource(R.string.account_drawer_sign_in_desc)
+                    },
+                    color = if (accountSync.isSignedIn && accountSync.isSyncing) {
+                        DrawerPalette.CyanAccent
+                    } else {
+                        DrawerPalette.TextSecondary
+                    },
                     fontSize = 11.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

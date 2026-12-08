@@ -1,21 +1,14 @@
 package com.example.ui.components.settings
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.outlined.SettingsSuggest
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,617 +18,198 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.audio.TtsEngine
 import com.example.audio.VoiceGender
-import com.example.data.model.VoiceEngine
 import com.example.ui.TranslationUiState
 import com.example.ui.TranslationViewModel
-import java.util.Locale
-
-@Composable
-internal fun VoiceEngineSelectorCard(
-    voiceEngine: VoiceEngine,
-    onSelectEngine: (VoiceEngine) -> Unit
-) {
-    SettingsGlassCard {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SettingsIconBadge(icon = Icons.Outlined.Memory)
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Motor de Reconhecimento e Tradução",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        color = SettingsPalette.TextPrimary,
-                        fontSize = 14.sp
-                    )
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val isNative = voiceEngine == VoiceEngine.NATIVE_MLKIT
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = settingsOptionContainerColor(isNative),
-                border = settingsOptionBorder(isNative),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onSelectEngine(VoiceEngine.NATIVE_MLKIT) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = isNative,
-                        onClick = { onSelectEngine(VoiceEngine.NATIVE_MLKIT) },
-                        colors = settingsRadioButtonColors()
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Android Nativo + ML Kit (Recomendado)",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                color = SettingsPalette.TextPrimary,
-                                fontSize = 13.sp
-                            )
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "100% On-Device, sem necessidade de chave de API, latência mínima e privacidade total.",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = SettingsPalette.TextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.5.sp
-                            )
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val isGemini = voiceEngine == VoiceEngine.GEMINI_LIVE
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = settingsOptionContainerColor(isGemini),
-                border = settingsOptionBorder(isGemini),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onSelectEngine(VoiceEngine.GEMINI_LIVE) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = isGemini,
-                        onClick = { onSelectEngine(VoiceEngine.GEMINI_LIVE) },
-                        colors = settingsRadioButtonColors()
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Gemini Live API (Nuvem)",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SettingsPalette.TextPrimary,
-                                    fontSize = 13.sp
-                                )
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Outlined.CloudQueue,
-                                contentDescription = null,
-                                tint = SettingsPalette.CyanAccent.copy(alpha = 0.85f),
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "Streaming de voz neural via WebSocket (requer chave Gemini API).",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = SettingsPalette.TextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.5.sp
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun AutoSpeakSettingCard(
     autoSpeakEnabled: Boolean,
     onToggle: () -> Unit
 ) {
-    SettingsGlassCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .clickable { onToggle() }
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                SettingsIconBadge(
-                    icon = Icons.AutoMirrored.Filled.VolumeUp,
-                    isActive = autoSpeakEnabled
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "Falar Tradução Automaticamente",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            color = SettingsPalette.TextPrimary,
-                            fontSize = 14.sp
-                        )
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "Sintetiza em áudio cada frase traduzida usando o motor de voz selecionado.",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = SettingsPalette.TextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 16.5.sp
-                        )
-                    )
-                }
-            }
-            SettingsSwitch(
-                checked = autoSpeakEnabled,
-                onCheckedChange = { onToggle() }
-            )
-        }
-    }
+    SettingsToggleRow(
+        title = "Falar tradução automaticamente",
+        subtitle = "Lê em voz alta ao concluir cada tradução",
+        icon = Icons.AutoMirrored.Filled.VolumeUp,
+        checked = autoSpeakEnabled,
+        onCheckedChange = { onToggle() },
+        rowTestTag = "settings_auto_speak_card",
+        switchTestTag = "settings_auto_speak_switch"
+    )
 }
 
 @Composable
-internal fun VoicePersonaSelectorCard(
-    selectedGender: VoiceGender,
-    onSelectGender: (VoiceGender) -> Unit,
-    onPreviewGender: (VoiceGender) -> Unit
+internal fun VoiceSelectionCard(
+    uiState: TranslationUiState,
+    viewModel: TranslationViewModel
 ) {
-    SettingsGlassCard {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SettingsIconBadge(icon = Icons.Outlined.RecordVoiceOver)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "Voz da Tradução",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            color = SettingsPalette.TextPrimary,
-                            fontSize = 14.5.sp
-                        )
-                    )
-                }
-                SettingsPillBadge(
-                    text = "Perfil Neural",
-                    isHighlighted = true
-                )
+    @Suppress("DEPRECATION")
+    val isSystemVoiceSelected = uiState.ttsEngine == TtsEngine.SYSTEM_DEFAULT ||
+        uiState.voiceGender == VoiceGender.SYSTEM_DEFAULT
+    val isHelenaSelected = !isSystemVoiceSelected && uiState.voiceGender == VoiceGender.FEMALE
+    val isLucasSelected = !isSystemVoiceSelected && uiState.voiceGender == VoiceGender.MALE
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_voice_selection_card")
+    ) {
+        Text(
+            text = "Voz da tradução",
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.Medium,
+                color = SettingsPalette.TextPrimary,
+                fontSize = 14.5.sp
+            ),
+            modifier = Modifier.padding(top = 6.dp)
+        )
+        Text(
+            text = "Helena e Lucas usam voz natural online e o aparelho offline.",
+            style = MaterialTheme.typography.bodySmall.copy(
+                color = SettingsPalette.TextSecondary,
+                fontSize = 12.sp
+            ),
+            modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+        )
+
+        VoiceOptionRow(
+            name = "Helena",
+            tag = "IA • Feminina",
+            description = "Voz natural suave",
+            isSelected = isHelenaSelected,
+            rowTestTag = "voice_option_helena",
+            previewTestTag = "voice_preview_helena",
+            onSelect = {
+                viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL)
+                viewModel.setVoiceGender(VoiceGender.FEMALE)
+                viewModel.resetSpeechSettings()
+            },
+            onPreview = {
+                viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL)
+                viewModel.setVoiceGender(VoiceGender.FEMALE)
+                viewModel.resetSpeechSettings()
+                viewModel.previewVoicePersona(VoiceGender.FEMALE)
             }
+        )
 
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Escolha o tipo de voz que lerá suas traduções em voz alta. O gênero escolhido será usado em qualquer idioma traduzido.",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = SettingsPalette.TextSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.5.sp
-                )
-            )
+        SettingsListDivider(modifier = Modifier.padding(start = 42.dp))
 
-            Spacer(modifier = Modifier.height(14.dp))
+        VoiceOptionRow(
+            name = "Lucas",
+            tag = "IA • Masculina",
+            description = "Voz natural clara",
+            isSelected = isLucasSelected,
+            rowTestTag = "voice_option_lucas",
+            previewTestTag = "voice_preview_lucas",
+            onSelect = {
+                viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL)
+                viewModel.setVoiceGender(VoiceGender.MALE)
+                viewModel.resetSpeechSettings()
+            },
+            onPreview = {
+                viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL)
+                viewModel.setVoiceGender(VoiceGender.MALE)
+                viewModel.resetSpeechSettings()
+                viewModel.previewVoicePersona(VoiceGender.MALE)
+            }
+        )
 
-            VoicePersonaOptionRow(
-                name = "Helena",
-                tag = "Feminina",
-                description = "Voz suave, natural e expressiva",
-                icon = Icons.Outlined.Person,
-                isSelected = selectedGender == VoiceGender.FEMALE,
-                onSelect = { onSelectGender(VoiceGender.FEMALE) },
-                onPreview = { onPreviewGender(VoiceGender.FEMALE) }
-            )
+        SettingsListDivider(modifier = Modifier.padding(start = 42.dp))
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            VoicePersonaOptionRow(
-                name = "Lucas",
-                tag = "Masculino",
-                description = "Voz firme, clara e equilibrada",
-                icon = Icons.Outlined.Person,
-                isSelected = selectedGender == VoiceGender.MALE,
-                onSelect = { onSelectGender(VoiceGender.MALE) },
-                onPreview = { onPreviewGender(VoiceGender.MALE) }
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            VoicePersonaOptionRow(
-                name = "Padrão do Sistema",
-                tag = null,
-                description = "Voz original do seu dispositivo Android",
-                icon = Icons.Outlined.SettingsSuggest,
-                isSelected = selectedGender == VoiceGender.SYSTEM_DEFAULT,
-                onSelect = { onSelectGender(VoiceGender.SYSTEM_DEFAULT) },
-                onPreview = { onPreviewGender(VoiceGender.SYSTEM_DEFAULT) }
-            )
-        }
+        VoiceOptionRow(
+            name = "Voz do Aparelho",
+            tag = "Offline",
+            description = "Voz nativa do Android",
+            isSelected = isSystemVoiceSelected,
+            rowTestTag = "voice_option_system",
+            previewTestTag = "voice_preview_system",
+            onSelect = {
+                viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT)
+                viewModel.setVoiceGender(VoiceGender.SYSTEM_DEFAULT)
+                viewModel.resetSpeechSettings()
+            },
+            onPreview = {
+                viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT)
+                viewModel.setVoiceGender(VoiceGender.SYSTEM_DEFAULT)
+                viewModel.resetSpeechSettings()
+                viewModel.previewVoicePersona(VoiceGender.SYSTEM_DEFAULT)
+            }
+        )
     }
 }
 
 @Composable
-private fun VoicePersonaOptionRow(
+private fun VoiceOptionRow(
     name: String,
-    tag: String?,
+    tag: String,
     description: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
     isSelected: Boolean,
+    rowTestTag: String,
+    previewTestTag: String,
     onSelect: () -> Unit,
     onPreview: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = settingsOptionContainerColor(isSelected),
-        border = settingsOptionBorder(isSelected),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .defaultMinSize(minHeight = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(settingsOptionContainerColor(isSelected))
+            .testTag(rowTestTag)
             .clickable { onSelect() }
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
-            ) {
-                RadioButton(
-                    selected = isSelected,
-                    onClick = onSelect,
-                    colors = settingsRadioButtonColors()
-                )
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isSelected) SettingsPalette.CyanAccent else SettingsPalette.TextSecondary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = name,
-                            fontWeight = FontWeight.SemiBold,
-                            color = SettingsPalette.TextPrimary,
-                            fontSize = 13.5.sp
-                        )
-                        if (tag != null) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            SettingsPillBadge(
-                                text = tag,
-                                isHighlighted = isSelected
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
+            RadioButton(
+                selected = isSelected,
+                onClick = onSelect,
+                colors = settingsRadioButtonColors()
+            )
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = description,
-                        color = SettingsPalette.TextSecondary,
-                        fontSize = 11.5.sp
-                    )
-                }
-            }
-
-            OutlinedButton(
-                onClick = onPreview,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = SettingsPalette.CyanAccent
-                ),
-                border = BorderStroke(0.85.dp, SettingsPalette.CyanAccent.copy(alpha = 0.42f))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Ouvir", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun VoiceTuningSettingCard(
-    uiState: TranslationUiState,
-    viewModel: TranslationViewModel
-) {
-    SettingsGlassCard {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    SettingsIconBadge(icon = Icons.Outlined.Tune)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "Ajustes de Voz (Velocidade & Tom)",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            color = SettingsPalette.TextPrimary,
-                            fontSize = 14.sp
-                        )
-                    )
-                }
-
-                if (uiState.speechRate != 1.0f || uiState.speechPitch != 1.0f) {
-                    TextButton(
-                        onClick = { viewModel.resetSpeechSettings() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 36.dp)
-                            .testTag("reset_speech_settings_btn")
-                    ) {
-                        Text(
-                            text = "Restaurar 1.0x",
-                            color = SettingsPalette.CyanAccent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Velocidade de Fala",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = SettingsPalette.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                    )
-                    SettingsPillBadge(
-                        text = String.format(Locale.US, "%.1fx", uiState.speechRate),
-                        isHighlighted = true
-                    )
-                }
-
-                Slider(
-                    value = uiState.speechRate,
-                    onValueChange = { viewModel.setSpeechRate(it) },
-                    valueRange = 0.5f..2.0f,
-                    steps = 14,
-                    colors = settingsSliderColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("speech_rate_slider")
-                )
-            }
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Tom da Voz (Grave / Agudo)",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = SettingsPalette.TextSecondary,
-                            fontSize = 12.sp
-                        )
-                    )
-                    SettingsPillBadge(
-                        text = String.format(Locale.US, "%.1fx", uiState.speechPitch),
-                        isHighlighted = true,
-                        accentColor = SettingsPalette.ElectricBlue
-                    )
-                }
-
-                Slider(
-                    value = uiState.speechPitch,
-                    onValueChange = { viewModel.setSpeechPitch(it) },
-                    valueRange = 0.5f..1.5f,
-                    steps = 9,
-                    colors = settingsSliderColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("speech_pitch_slider")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            OutlinedButton(
-                onClick = { viewModel.previewVoicePersona(uiState.voiceGender) },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
-                    .testTag("test_voice_settings_btn"),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = SettingsPalette.NestedContainer,
-                    contentColor = SettingsPalette.TextPrimary
-                ),
-                border = BorderStroke(0.9.dp, SettingsPalette.CyanAccent.copy(alpha = 0.42f))
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = null,
-                    tint = SettingsPalette.CyanAccent,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Testar Voz com Ajustes Atuais",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
-
-@Suppress("DEPRECATION")
-@Composable
-internal fun TtsSynthesisEngineCard(
-    uiState: TranslationUiState,
-    viewModel: TranslationViewModel
-) {
-    SettingsGlassCard {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SettingsIconBadge(icon = Icons.Default.GraphicEq)
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Motor Tecnológico de Síntese",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
+                        text = name,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         color = SettingsPalette.TextPrimary,
-                        fontSize = 14.5.sp
+                        fontSize = 14.sp
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    SettingsPillBadge(
+                        text = tag,
+                        isHighlighted = isSelected
+                    )
+                }
+                Text(
+                    text = description,
+                    color = SettingsPalette.TextSecondary,
+                    fontSize = 12.sp
                 )
             }
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            val isNaturalNeural = uiState.ttsEngine == TtsEngine.NATURAL_NEURAL ||
-                uiState.ttsEngine == TtsEngine.SHERPA_ONNX_VITS
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = settingsOptionContainerColor(isNaturalNeural),
-                border = settingsOptionBorder(isNaturalNeural),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .testTag("tts_engine_natural_option")
-                    .clickable { viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = isNaturalNeural,
-                        onClick = { viewModel.setTtsEngine(TtsEngine.NATURAL_NEURAL) },
-                        colors = settingsRadioButtonColors()
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Voz Natural de Estúdio (IA)",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = SettingsPalette.TextPrimary,
-                                    fontSize = 13.sp
-                                ),
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            SettingsPillBadge(
-                                text = "Recomendado",
-                                isHighlighted = isNaturalNeural
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "Fala humana expressiva (Helena e Lucas) quando online, com alternância automática para a voz do aparelho offline.",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = SettingsPalette.TextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.5.sp
-                            )
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val isSystemTts = uiState.ttsEngine == TtsEngine.SYSTEM_DEFAULT
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = settingsOptionContainerColor(isSystemTts),
-                border = settingsOptionBorder(isSystemTts),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .testTag("tts_engine_system_option")
-                    .clickable { viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT) }
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = isSystemTts,
-                        onClick = { viewModel.setTtsEngine(TtsEngine.SYSTEM_DEFAULT) },
-                        colors = settingsRadioButtonColors()
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Voz do Sistema (Android TTS Nativo)",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                color = SettingsPalette.TextPrimary,
-                                fontSize = 13.sp
-                            )
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "Voz nativa instalada no aparelho, rápida, 100% offline e sem consumo de dados.",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = SettingsPalette.TextSecondary,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.5.sp
-                            )
-                        )
-                    }
-                }
-            }
+        TextButton(
+            onClick = onPreview,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag(previewTestTag),
+            colors = ButtonDefaults.textButtonColors(
+                contentColor = SettingsPalette.CyanAccent
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Default.PlayArrow,
+                contentDescription = "Ouvir $name",
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Ouvir", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
