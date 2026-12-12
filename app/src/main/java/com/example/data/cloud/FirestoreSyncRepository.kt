@@ -629,4 +629,64 @@ class FirestoreSyncRepository(
             Result.failure(e)
         }
     }
+
+    // --- Full Account Data Deletion (Google Play / LGPD) ---
+
+    suspend fun deleteAllUserData(uid: String): Result<Unit> {
+        val rootPath = "$COL_USERS/$uid"
+        return try {
+            requireActiveUid(uid)
+            val db = requireDb()
+            val userRef = db.collection(COL_USERS).document(uid)
+
+            suspend fun deleteCollectionDocs(docs: List<DocumentSnapshot>) {
+                for (chunk in docs.chunked(400)) {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+
+            // 1. Saved translations
+            val savedSnap = userRef.collection(COL_SAVED_TRANSLATIONS).get().await()
+            if (!savedSnap.isEmpty) {
+                deleteCollectionDocs(savedSnap.documents)
+            }
+
+            // 2. Dictionary phrases
+            val dictSnap = userRef.collection(COL_DICTIONARY_PHRASES).get().await()
+            if (!dictSnap.isEmpty) {
+                deleteCollectionDocs(dictSnap.documents)
+            }
+
+            // 3. Chatbot conversations + nested messages subcollections
+            val convSnap = userRef.collection(COL_CHATBOT_CONVERSATIONS).get().await()
+            for (convDoc in convSnap.documents) {
+                val msgSnap = convDoc.reference.collection(COL_CHATBOT_MESSAGES).get().await()
+                if (!msgSnap.isEmpty) {
+                    deleteCollectionDocs(msgSnap.documents)
+                }
+                convDoc.reference.delete().await()
+            }
+
+            // 4. Synced preferences doc ('app')
+            val prefDoc = userRef.collection(COL_PREFERENCES).document(DOC_APP_PREFERENCES).get().await()
+            if (prefDoc.exists()) {
+                prefDoc.reference.delete().await()
+            }
+
+            // 5. User profile root document
+            val profileDoc = userRef.get().await()
+            if (profileDoc.exists()) {
+                userRef.delete().await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, rootPath)
+            Result.failure(e)
+        }
+    }
 }

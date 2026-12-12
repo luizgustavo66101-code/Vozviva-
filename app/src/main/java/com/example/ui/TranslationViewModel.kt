@@ -20,11 +20,15 @@ import com.example.data.api.GeminiLiveListener
 import com.example.data.api.GeminiLiveWebSocketClient
 import com.example.data.ai.AiChatbotRequest
 import com.example.data.ai.AiChatbotService
+import com.example.data.ai.ChannelContentGenerator
+import com.example.data.ai.ChannelContentRequest
+import com.example.data.ai.ChannelGeneratedPost
 import com.example.data.ai.ChatbotMessage
 import com.example.data.ai.ChatbotNeuralTtsService
 import com.example.data.ai.ChatbotRole
 import com.example.data.ai.ChatbotSynthesizedAudio
 import com.example.data.ai.FirebaseAiChatbotService
+import com.example.data.ai.FirebaseChannelContentGenerator
 import com.example.data.ai.FirebaseChatbotNeuralTtsService
 import com.example.data.ai.FirebaseMultimodalImageTranslator
 import com.example.data.ai.FirebasePronunciationGenerator
@@ -46,15 +50,25 @@ import com.example.data.cloud.UserPreferencesDoc
 import com.example.data.dictionary.DictionaryPhraseItem
 import com.example.data.dictionary.PhrasebookRepository
 import com.example.data.dictionary.dictionaryPairSignature
+import com.example.data.learn.*
 import com.example.data.local.AppDatabase
+import com.example.data.local.ChannelPostItem
+import com.example.data.local.ChannelPostType
+import com.example.data.local.ChannelRepository
+import com.example.data.local.ChannelUiState
+import com.example.ui.learn.LearnLightboxTarget
+import com.example.ui.learn.LearnUiState
+import com.example.ui.learn.extractLearnSequencePhrases
 import com.example.data.local.ChatbotConversationSummary
 import com.example.data.local.ChatbotHistoryRepository
 import com.example.data.local.CustomDictionaryRepository
+import com.example.data.local.ExportableConversation
 import com.example.data.local.HistoryAppearancePreferences
 import com.example.data.local.LanguagePreferences
 import com.example.data.local.LongTextConfirmationPreferences
 import com.example.data.local.TranslationHistoryRepository
 import com.example.data.local.TranslationNaturalizationPreferences
+import com.example.data.local.UserDataExportBuilder
 import com.example.data.local.VoicePreferences
 import com.example.data.mlkit.BilateralLanguageResolver
 import com.example.data.mlkit.LanguageDetectionManager
@@ -153,7 +167,9 @@ data class TranslationUiState(
     val audioBufferHealthScore: Int = 100,
     val activeSampleRateHz: Int = LiveAudioRecorder.SAMPLE_RATE,
     val aiChatbot: AiChatbotUiState = AiChatbotUiState(),
-    val accountSync: AccountSyncUiState = AccountSyncUiState()
+    val accountSync: AccountSyncUiState = AccountSyncUiState(),
+    val channel: ChannelUiState = ChannelUiState(),
+    val learn: LearnUiState = LearnUiState()
 )
 
 class TranslationViewModel(application: Application) : AndroidViewModel(application), GeminiLiveListener {
@@ -164,6 +180,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         const val DEFAULT_LONG_TEXT_CHAR_LIMIT = LongTextConfirmationPreferences.DEFAULT_CHAR_LIMIT
         const val CHAT_DEBOUNCE_MS = 300L
         const val CHAT_NATURALIZE_EXTRA_PAUSE_MS = 700L
+        private const val CHANNEL_POST_AUDIO_PREFIX = "channel_post_"
+        private const val CHANNEL_PHRASE_AUDIO_PREFIX = "channel_phrase_"
+        private const val CHANNEL_SEQ_AUDIO_PREFIX = "channel_seq_"
+        private const val LEARN_ITEM_AUDIO_PREFIX = "learn_item_"
+        private const val LEARN_PHRASE_AUDIO_PREFIX = "learn_phrase_"
+        private const val LEARN_SEQ_AUDIO_PREFIX = "learn_seq_"
     }
 
     val apiKeyManager = ApiKeyManager(application)
@@ -210,6 +232,27 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     val historyRepository = TranslationHistoryRepository(database.translationDao())
     val customDictionaryRepository = CustomDictionaryRepository(database.customDictionaryDao())
     val chatbotHistoryRepository = ChatbotHistoryRepository(database.chatbotDao())
+    val channelRepository = ChannelRepository(database.channelDao())
+    val learnPreferences = LearnPreferences(application)
+    val learnFeedRepository = LearnFeedRepository(database.learnFeedDao())
+    internal var learnEditionGeneratorOverride: LearnEditionGenerator? = null
+    private val learnIllustrationGenerator = FirebaseLearnIllustrationGenerator(application)
+    private val learnPhotoClient = WikimediaCommonsClient()
+    private val learnVideoClient = YouTubePronunciationClient()
+    private val learnEditionGeneratorDelegate: LearnEditionGenerator = FirebaseLearnEditionGenerator()
+    val learnEditionOrchestrator: LearnEditionOrchestrator = LearnEditionOrchestrator(
+        repository = learnFeedRepository,
+        preferences = learnPreferences,
+        editionGenerator = object : LearnEditionGenerator {
+            override suspend fun generateEdition(request: LearnEditionGenerationRequest): LearnGeneratedEdition {
+                return (learnEditionGeneratorOverride ?: learnEditionGeneratorDelegate).generateEdition(request)
+            }
+        },
+        illustrationGenerator = learnIllustrationGenerator,
+        photoClient = learnPhotoClient,
+        videoClient = learnVideoClient,
+        isNetworkAvailable = { isNetworkAvailable() }
+    )
     val phrasebookRepository = PhrasebookRepository(mlKitManager)
     val sherpaModelManager = SherpaModelManager(application, viewModelScope)
     private val neuralAudioCache = com.example.audio.NeuralAudioCache()
@@ -237,6 +280,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     internal var translationNaturalizer: TranslationNaturalizer = FirebaseTranslationNaturalizer()
     internal var multimodalImageTranslator: MultimodalImageTranslator = FirebaseMultimodalImageTranslator()
     internal var aiChatbotService: AiChatbotService = FirebaseAiChatbotService()
+    internal var channelContentGenerator: ChannelContentGenerator = FirebaseChannelContentGenerator()
+    internal var channelContentGeneratorOverride: (suspend (ChannelContentRequest) -> ChannelGeneratedPost)? = null
     internal var aiChatbotStreamOverride: ((AiChatbotRequest) -> Flow<String>)? = null
     internal var textTranslatorOverride: (suspend (String, String, String) -> Result<String>)? = null
     internal var languageDetectorOverride: (suspend (String, String?) -> String?)? = null
@@ -276,6 +321,13 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     private var naturalizationJob: Job? = null
     private var imageTranslationJob: Job? = null
     private var aiChatbotJob: Job? = null
+    private var channelPostsJob: Job? = null
+    private var channelDailySyncJob: Job? = null
+    private var channelGenerateJob: Job? = null
+    private var channelDrillJob: Job? = null
+    private var learnFeedJob: Job? = null
+    private var learnSyncJob: Job? = null
+    private var learnSequenceJob: Job? = null
     private var chatbotDictationBaseDraft: String = ""
     private var chatbotActiveStreamAssistantId: String? = null
     private var liveVoiceTranslationJob: Job? = null
@@ -676,6 +728,49 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         // Collect dedicated AI Chatbot voice player state
         viewModelScope.launch {
             chatbotVoicePlayer.audioState.collect { audio ->
+                val activeId = audio.playingMessageId ?: audio.synthesizingMessageId
+                val isChannelAudio = activeId != null && (
+                    activeId.startsWith(CHANNEL_POST_AUDIO_PREFIX) ||
+                        activeId.startsWith(CHANNEL_PHRASE_AUDIO_PREFIX) ||
+                        activeId.startsWith(CHANNEL_SEQ_AUDIO_PREFIX)
+                    )
+                val channelSpeakingPostId = audio.playingMessageId
+                    ?.takeIf { it.startsWith(CHANNEL_POST_AUDIO_PREFIX) }
+                    ?.removePrefix(CHANNEL_POST_AUDIO_PREFIX)
+                    ?.toLongOrNull()
+                val channelLoadingPostId = audio.synthesizingMessageId
+                    ?.takeIf { it.startsWith(CHANNEL_POST_AUDIO_PREFIX) }
+                    ?.removePrefix(CHANNEL_POST_AUDIO_PREFIX)
+                    ?.toLongOrNull()
+                val channelActivePhraseKey = activeId
+                    ?.takeIf { it.startsWith(CHANNEL_PHRASE_AUDIO_PREFIX) }
+                    ?.removePrefix(CHANNEL_PHRASE_AUDIO_PREFIX)
+                val channelFallbackNotice = if (isChannelAudio && audio.isUsingLocalFallback) {
+                    "Voz natural indisponível agora — usando voz do aparelho."
+                } else {
+                    null
+                }
+                val isLearnAudio = activeId != null && (
+                    activeId.startsWith(LEARN_ITEM_AUDIO_PREFIX) ||
+                        activeId.startsWith(LEARN_PHRASE_AUDIO_PREFIX) ||
+                        activeId.startsWith(LEARN_SEQ_AUDIO_PREFIX)
+                    )
+                val learnSpeakingItemId = audio.playingMessageId
+                    ?.takeIf { it.startsWith(LEARN_ITEM_AUDIO_PREFIX) }
+                    ?.removePrefix(LEARN_ITEM_AUDIO_PREFIX)
+                    ?.toLongOrNull()
+                val learnLoadingItemId = audio.synthesizingMessageId
+                    ?.takeIf { it.startsWith(LEARN_ITEM_AUDIO_PREFIX) }
+                    ?.removePrefix(LEARN_ITEM_AUDIO_PREFIX)
+                    ?.toLongOrNull()
+                val learnActivePhraseKey = activeId
+                    ?.takeIf { it.startsWith(LEARN_PHRASE_AUDIO_PREFIX) }
+                    ?.removePrefix(LEARN_PHRASE_AUDIO_PREFIX)
+                val learnFallbackNotice = if (isLearnAudio && audio.isUsingLocalFallback) {
+                    "Voz natural indisponível agora — usando voz do aparelho."
+                } else {
+                    null
+                }
                 _uiState.update { state ->
                     state.copy(
                         aiChatbot = state.aiChatbot.copy(
@@ -684,6 +779,18 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                             isUsingLocalVoiceFallback = audio.isUsingLocalFallback,
                             ttsNoticeMessage = audio.noticeMessage,
                             ttsErrorMessage = audio.errorMessage
+                        ),
+                        channel = state.channel.copy(
+                            speakingPostId = channelSpeakingPostId,
+                            loadingAudioPostId = channelLoadingPostId,
+                            activePhraseKey = channelActivePhraseKey,
+                            audioFallbackNotice = channelFallbackNotice
+                        ),
+                        learn = state.learn.copy(
+                            speakingItemId = learnSpeakingItemId,
+                            loadingAudioItemId = learnLoadingItemId,
+                            activePhraseKey = learnActivePhraseKey,
+                            audioFallbackNotice = learnFallbackNotice
                         )
                     )
                 }
@@ -1028,6 +1135,60 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
     fun dismissAccountSyncError() {
         cloudSyncCoordinator.dismissErrors()
+    }
+
+    fun deleteAccountAndAllData(activityContext: Context) {
+        cloudSyncCoordinator.deleteAccountAndAllData(activityContext) {
+            wipeEverythingOnAccountDeletion()
+        }
+    }
+
+    suspend fun buildUserDataExportJson(): String = withContext(Dispatchers.IO) {
+        val translations = historyRepository.getAllTranslationsOnce()
+        val dictionaryPhrases = customDictionaryRepository.getAllOnce()
+        val conversations = chatbotHistoryRepository.getAllConversationsOnce().map { conv ->
+            ExportableConversation(
+                conversation = conv,
+                messages = chatbotHistoryRepository.getMessageEntitiesOnce(conv.id)
+            )
+        }
+        UserDataExportBuilder.buildExportJson(
+            preferences = buildUserPreferencesDocFromState(),
+            translations = translations,
+            dictionaryPhrases = dictionaryPhrases,
+            conversations = conversations
+        )
+    }
+
+    private suspend fun wipeEverythingOnAccountDeletion() {
+        withContext(Dispatchers.Main.immediate) {
+            startNewChatbotConversation()
+            chatbotVoicePlayer.stop()
+            audioCoordinator.stop()
+            neuralAudioCache.clear()
+            batchSyncJob?.cancel()
+            pronunciationJobs.values.forEach { it.cancel() }
+            pronunciationJobs.clear()
+            inFlightPronunciationIds.clear()
+            autoAttemptedPronunciationIds.clear()
+            _uiState.update { it.copy(history = emptyList(), pronunciationStates = emptyMap()) }
+        }
+        withContext(Dispatchers.IO) {
+            runCatching { historyRepository.clearAll() }
+            runCatching { customDictionaryRepository.clearAll() }
+            runCatching { chatbotHistoryRepository.clearAll() }
+            runCatching { channelRepository.clearAll() }
+            runCatching { learnFeedRepository.clearAll() }
+            runCatching { learnPreferences.clearAll() }
+            runCatching { historyAppearancePreferences.clear() }
+            runCatching { longTextConfirmationPreferences.clear() }
+            runCatching { translationNaturalizationPreferences.clear() }
+            runCatching { voicePreferences.clear() }
+            runCatching { ApiKeyManager(getApplication()).clearCustomApiKey() }
+        }
+        withContext(Dispatchers.Main.immediate) {
+            refreshDictionarySnapshot(triggerOfflineTranslation = false)
+        }
     }
 
     private fun buildUserPreferencesDocFromState(): UserPreferencesDoc {
@@ -5847,12 +6008,995 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Language Channels (Canais da Ana)
+    // -------------------------------------------------------------------------
+
+    private fun resolveDefaultChannelLanguage(): String {
+        val state = _uiState.value
+        val (activeSource, activeTarget) = if (state.mode == TranslationMode.TEXT) {
+            state.textTranslation.sourceLanguage to state.textTranslation.targetLanguage
+        } else {
+            state.voiceSourceLanguage to state.voiceTargetLanguage
+        }
+        val preferredTarget = activeTarget.takeIf {
+            it.isNotBlank() &&
+                !it.equals("auto", ignoreCase = true) &&
+                !it.startsWith("pt", ignoreCase = true)
+        }
+        if (preferredTarget != null) {
+            return ChannelRepository.normalizeChannelLanguage(preferredTarget)
+        }
+        val preferredSource = activeSource.takeIf {
+            it.isNotBlank() &&
+                !it.equals("auto", ignoreCase = true) &&
+                !it.startsWith("pt", ignoreCase = true)
+        }
+        if (preferredSource != null) {
+            return ChannelRepository.normalizeChannelLanguage(preferredSource)
+        }
+        return "en-US"
+    }
+
+    fun openLanguageChannel(preferredLanguageCode: String? = null) {
+        val targetLang = ChannelRepository.normalizeChannelLanguage(
+            preferredLanguageCode ?: resolveDefaultChannelLanguage()
+        )
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    activeChannelLanguage = targetLang,
+                    selectedPostId = null,
+                    reactionSheetPostId = null,
+                    fullscreenCardPostId = null,
+                    errorMessage = null,
+                    noticeMessage = null
+                )
+            )
+        }
+
+        channelPostsJob?.cancel()
+        channelPostsJob = viewModelScope.launch {
+            channelRepository.observePosts(targetLang).collect { posts ->
+                _uiState.update { state ->
+                    val currentSelected = state.channel.selectedPostId
+                    val validSelected = if (currentSelected != null && posts.any { it.id == currentSelected }) {
+                        currentSelected
+                    } else {
+                        null
+                    }
+                    state.copy(
+                        channel = state.channel.copy(
+                            posts = posts,
+                            selectedPostId = validSelected
+                        )
+                    )
+                }
+            }
+        }
+
+        channelDailySyncJob?.cancel()
+        channelDailySyncJob = viewModelScope.launch {
+            try {
+                channelRepository.ensureStarterPostsIfEmpty(targetLang)
+                val todayKey = ChannelRepository.formatDayKey()
+                val alreadyGeneratedToday = channelRepository.hasGeneratedForDay(targetLang, todayKey)
+                if (!alreadyGeneratedToday && isNetworkAvailable()) {
+                    _uiState.update { it.copy(channel = it.channel.copy(isDailySyncRunning = true)) }
+                    try {
+                        val existingPosts = channelRepository.getPostsOnce(targetLang)
+                        val request = buildChannelContentRequest(targetLang, existingPosts)
+                        val generated = generateChannelPostInternal(request)
+                        channelRepository.insertPost(
+                            channelLanguage = targetLang,
+                            postType = generated.postType,
+                            title = generated.title,
+                            payload = generated.payload,
+                            caption = generated.caption,
+                            mediaSizeLabel = generated.mediaSizeLabel,
+                            dayKey = todayKey
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Passive daily channel sync skipped for $targetLang", t)
+                    } finally {
+                        _uiState.update { it.copy(channel = it.channel.copy(isDailySyncRunning = false)) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to initialize language channel $targetLang", t)
+            }
+        }
+    }
+
+    fun selectChannelLanguage(languageCode: String) {
+        stopChannelAudioAndSequence()
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    showOnlyStarred = false,
+                    fullscreenCardPostId = null,
+                    activeSequencePostId = null,
+                    activeSequenceIndex = -1
+                )
+            )
+        }
+        openLanguageChannel(languageCode)
+    }
+
+    fun requestNewChannelPost() {
+        val currentChannel = _uiState.value.channel
+        if (currentChannel.isGenerating) return
+        if (!isNetworkAvailable()) {
+            _uiState.update { state ->
+                state.copy(
+                    channel = state.channel.copy(
+                        errorMessage = "Você está offline. Conecte-se à internet para pedir uma nova pílula à Ana."
+                    )
+                )
+            }
+            return
+        }
+
+        val targetLang = currentChannel.activeChannelLanguage
+        channelGenerateJob?.cancel()
+        channelGenerateJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    channel = state.channel.copy(
+                        isGenerating = true,
+                        errorMessage = null,
+                        noticeMessage = null
+                    )
+                )
+            }
+            try {
+                val existingPosts = channelRepository.getPostsOnce(targetLang)
+                val request = buildChannelContentRequest(targetLang, existingPosts)
+                val generated = generateChannelPostInternal(request)
+                channelRepository.insertPost(
+                    channelLanguage = targetLang,
+                    postType = generated.postType,
+                    title = generated.title,
+                    payload = generated.payload,
+                    caption = generated.caption,
+                    mediaSizeLabel = generated.mediaSizeLabel,
+                    dayKey = ChannelRepository.formatDayKey()
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        channel = state.channel.copy(
+                            isGenerating = false,
+                            noticeMessage = "Nova pílula publicada pela Ana!"
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to generate on-demand channel post for $targetLang", t)
+                val msg = if (t is TimeoutCancellationException) {
+                    "A Ana demorou para responder. Tente novamente no menu ⋮."
+                } else {
+                    "Não foi possível gerar uma nova pílula agora. Tente novamente em instantes."
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        channel = state.channel.copy(
+                            isGenerating = false,
+                            errorMessage = msg
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildChannelContentRequest(
+        languageCode: String,
+        existingPosts: List<ChannelPostItem>
+    ): ChannelContentRequest {
+        val rotation = listOf(
+            ChannelPostType.DIALOGUE_SCENE,
+            ChannelPostType.NATURAL_VS_LITERAL,
+            ChannelPostType.EXPRESSION_LIST,
+            ChannelPostType.VIDEO_PRONUNCIATION,
+            ChannelPostType.QUICK_TIP
+        )
+        val lastType = existingPosts.lastOrNull()?.postType
+        val nextType = if (lastType == null) {
+            rotation.first()
+        } else {
+            val idx = rotation.indexOf(lastType)
+            rotation[(idx + 1) % rotation.size]
+        }
+        val lang = AvailableLanguages.find(languageCode)
+        return ChannelContentRequest(
+            languageCode = lang.code,
+            languageDisplayName = lang.displayName,
+            preferredType = nextType,
+            recentTitles = existingPosts.takeLast(8).map { it.title }.filter { it.isNotBlank() }
+        )
+    }
+
+    private suspend fun generateChannelPostInternal(
+        request: ChannelContentRequest
+    ): ChannelGeneratedPost {
+        return channelContentGeneratorOverride?.invoke(request)
+            ?: channelContentGenerator.generatePost(request)
+    }
+
+    fun selectChannelPost(postId: Long?) {
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(selectedPostId = postId)
+            )
+        }
+    }
+
+    fun openChannelReactionSheet(postId: Long?) {
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(reactionSheetPostId = postId)
+            )
+        }
+    }
+
+    fun toggleChannelReaction(postId: Long, emoji: String) {
+        val currentPost = _uiState.value.channel.posts.firstOrNull { it.id == postId }
+        val nextEmoji = if (currentPost?.userReactionEmoji == emoji) null else emoji
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(selectedPostId = null)
+            )
+        }
+        viewModelScope.launch {
+            channelRepository.setReaction(postId, nextEmoji)
+        }
+    }
+
+    fun toggleChannelPostStarred(postId: Long) {
+        val currentPost = _uiState.value.channel.posts.firstOrNull { it.id == postId } ?: return
+        val nextStarred = !currentPost.isStarred
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    selectedPostId = null,
+                    noticeMessage = if (nextStarred) "Aviso salvo ★" else "Removido dos salvos"
+                )
+            )
+        }
+        viewModelScope.launch {
+            channelRepository.setStarred(postId, nextStarred)
+        }
+    }
+
+    fun openChannelFullscreenCard(postId: Long?) {
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(fullscreenCardPostId = postId)
+            )
+        }
+    }
+
+    fun toggleChannelFilterStarred() {
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    showOnlyStarred = !state.channel.showOnlyStarred,
+                    selectedPostId = null
+                )
+            )
+        }
+    }
+
+    fun dismissChannelError() {
+        _uiState.update { state ->
+            state.copy(channel = state.channel.copy(errorMessage = null))
+        }
+    }
+
+    fun dismissChannelNotice() {
+        _uiState.update { state ->
+            state.copy(channel = state.channel.copy(noticeMessage = null))
+        }
+    }
+
+    fun saveChannelPostToDictionary(post: ChannelPostItem) {
+        val entries = post.allDictionaryEntries()
+        if (entries.isEmpty()) {
+            _uiState.update { state ->
+                state.copy(
+                    channel = state.channel.copy(
+                        selectedPostId = null,
+                        noticeMessage = "Nenhuma frase disponível para salvar neste aviso."
+                    )
+                )
+            }
+            return
+        }
+        val addedSignatures = entries.map { entry ->
+            dictionaryPairSignature(entry.portugueseMeaning, entry.targetPhrase)
+        }.toSet()
+        _uiState.update { state ->
+            state.copy(
+                dictionaryPhraseSignatures = state.dictionaryPhraseSignatures + addedSignatures,
+                channel = state.channel.copy(selectedPostId = null)
+            )
+        }
+        viewModelScope.launch {
+            var insertedCount = 0
+            entries.forEach { entry ->
+                val newId = customDictionaryRepository.addPhraseIfNotExists(
+                    originalText = entry.portugueseMeaning,
+                    translatedText = entry.targetPhrase,
+                    pronunciation = entry.phoneticGuide.ifBlank { null },
+                    sourceLanguage = "pt-BR",
+                    targetLanguage = post.channelLanguage
+                )
+                if (newId > 0L) {
+                    insertedCount++
+                    customDictionaryRepository.getByIdOnce(newId)?.let { created ->
+                        cloudSyncCoordinator.onDictionaryPhraseAdded(created)
+                    }
+                }
+            }
+            val notice = when {
+                insertedCount > 1 -> "$insertedCount frases salvas no Dicionário!"
+                insertedCount == 1 -> "Frase salva no Dicionário!"
+                else -> "Salvo! Frases já estão no Dicionário."
+            }
+            _uiState.update { state ->
+                state.copy(channel = state.channel.copy(noticeMessage = notice))
+            }
+        }
+    }
+
+    fun speakChannelPhrase(phraseKey: String, text: String, languageCode: String) {
+        if (text.isBlank()) return
+        channelDrillJob?.cancel()
+        channelDrillJob = null
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    activeSequencePostId = null,
+                    activeSequenceIndex = -1
+                )
+            )
+        }
+        chatbotVoicePlayer.togglePlayback(
+            messageId = "${CHANNEL_PHRASE_AUDIO_PREFIX}$phraseKey",
+            rawMarkdownText = text,
+            languageCode = languageCode
+        )
+    }
+
+    fun toggleSpeakChannelPost(post: ChannelPostItem) {
+        channelDrillJob?.cancel()
+        channelDrillJob = null
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    activeSequencePostId = null,
+                    activeSequenceIndex = -1
+                )
+            )
+        }
+        val spokenText = post.buildSpokenTargetText().ifBlank { post.title }
+        if (spokenText.isBlank()) return
+        chatbotVoicePlayer.togglePlayback(
+            messageId = "${CHANNEL_POST_AUDIO_PREFIX}${post.id}",
+            rawMarkdownText = spokenText,
+            languageCode = post.channelLanguage
+        )
+    }
+
+    fun toggleSpeakChannelSequence(post: ChannelPostItem) {
+        if (_uiState.value.channel.activeSequencePostId == post.id) {
+            stopChannelAudioAndSequence()
+            return
+        }
+        val phrases = post.sequencePhrases()
+        if (phrases.isEmpty()) {
+            toggleSpeakChannelPost(post)
+            return
+        }
+        stopChannelAudioAndSequence()
+        channelDrillJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    channel = state.channel.copy(
+                        activeSequencePostId = post.id,
+                        activeSequenceIndex = 0
+                    )
+                )
+            }
+            try {
+                phrases.forEachIndexed { index, phrase ->
+                    _uiState.update { state ->
+                        state.copy(
+                            channel = state.channel.copy(
+                                activeSequencePostId = post.id,
+                                activeSequenceIndex = index
+                            )
+                        )
+                    }
+                    val msgId = "${CHANNEL_SEQ_AUDIO_PREFIX}${post.id}_$index"
+                    chatbotVoicePlayer.togglePlayback(
+                        messageId = msgId,
+                        rawMarkdownText = phrase,
+                        languageCode = post.channelLanguage
+                    )
+                    // Wait until playback starts or completes (bounded per phrase so UI never stalls)
+                    val startedWaitStart = SystemClock.elapsedRealtime()
+                    while (SystemClock.elapsedRealtime() - startedWaitStart < 1500L) {
+                        val a = chatbotVoicePlayer.audioState.value
+                        if (a.playingMessageId == msgId || a.synthesizingMessageId == msgId) break
+                        delay(50L)
+                    }
+                    val playWaitStart = SystemClock.elapsedRealtime()
+                    while (SystemClock.elapsedRealtime() - playWaitStart < 9000L) {
+                        val a = chatbotVoicePlayer.audioState.value
+                        if (a.playingMessageId != msgId && a.synthesizingMessageId != msgId) break
+                        delay(100L)
+                    }
+                    delay(260L)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { state ->
+                    state.copy(
+                        channel = state.channel.copy(
+                            activeSequencePostId = null,
+                            activeSequenceIndex = -1
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun startPracticeWithAnaFromChannel(post: ChannelPostItem) {
+        stopChannelAudioAndSequence()
+        startNewChatbotConversation()
+        sendChatbotMessage(post.buildPracticePrompt(), clearDraft = true)
+    }
+
+    private fun stopChannelVoiceIfChannelActive() {
+        val audio = chatbotVoicePlayer.audioState.value
+        val activeId = audio.playingMessageId ?: audio.synthesizingMessageId
+        if (activeId != null && (
+                activeId.startsWith(CHANNEL_POST_AUDIO_PREFIX) ||
+                    activeId.startsWith(CHANNEL_PHRASE_AUDIO_PREFIX) ||
+                    activeId.startsWith(CHANNEL_SEQ_AUDIO_PREFIX)
+                )
+        ) {
+            chatbotVoicePlayer.stop()
+        }
+    }
+
+    private fun stopChannelAudioAndSequence() {
+        channelDrillJob?.cancel()
+        channelDrillJob = null
+        stopChannelVoiceIfChannelActive()
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    activeSequencePostId = null,
+                    activeSequenceIndex = -1
+                )
+            )
+        }
+    }
+
+    fun onChannelDismissed() {
+        stopChannelAudioAndSequence()
+        _uiState.update { state ->
+            state.copy(
+                channel = state.channel.copy(
+                    selectedPostId = null,
+                    reactionSheetPostId = null,
+                    fullscreenCardPostId = null,
+                    audioFallbackNotice = null
+                )
+            )
+        }
+    }
+
+    // =========================================================================
+    // Canal Aprender (LearnBottomSheet) — Phase 2
+    // =========================================================================
+
+    fun openLearnChannel() {
+        val nativeLang = learnPreferences.nativeLanguage
+        val targetLang = learnPreferences.targetLanguage
+        val level = learnPreferences.cefrLevel
+        val theme = learnPreferences.getThemeConfig()
+        val todayKey = LearnEditionSlot.formatDayKey()
+
+        _uiState.update { state ->
+            state.copy(
+                learn = state.learn.copy(
+                    nativeLanguage = nativeLang,
+                    targetLanguage = targetLang,
+                    cefrLevel = level,
+                    themeConfig = theme,
+                    errorMessage = null,
+                    dailyGenerationsUsed = learnPreferences.getDailyFeedGenerationsUsed(todayKey)
+                )
+            )
+        }
+
+        learnFeedJob?.cancel()
+        learnFeedJob = viewModelScope.launch {
+            learnFeedRepository.observeFeed(nativeLang, targetLang).collect { items ->
+                _uiState.update { state ->
+                    state.copy(
+                        learn = state.learn.copy(
+                            feedItems = items,
+                            savedCount = items.count { it.isSaved }
+                        )
+                    )
+                }
+            }
+        }
+
+        learnSyncJob?.cancel()
+        learnSyncJob = viewModelScope.launch {
+            _uiState.update { it.copy(learn = it.learn.copy(isSyncingEdition = true)) }
+            try {
+                val outcome = learnEditionOrchestrator.ensureEditionForCurrentSlot(forceNewEdition = false)
+                val usedNow = learnPreferences.getDailyFeedGenerationsUsed(LearnEditionSlot.formatDayKey())
+                _uiState.update { state ->
+                    val notice = when (outcome) {
+                        is LearnEditionSyncOutcome.Generated -> "Nova edição publicada pela Ana!"
+                        is LearnEditionSyncOutcome.SeededOfflineStarter -> "Edição offline carregada para começar."
+                        else -> state.learn.noticeMessage
+                    }
+                    state.copy(
+                        learn = state.learn.copy(
+                            isSyncingEdition = false,
+                            dailyGenerationsUsed = usedNow,
+                            noticeMessage = notice
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Learn channel initial sync failed", t)
+                _uiState.update { it.copy(learn = it.learn.copy(isSyncingEdition = false)) }
+            }
+        }
+    }
+
+    fun refreshLearnEdition() {
+        val current = _uiState.value.learn
+        if (current.isManualRefreshing || current.isSyncingEdition) return
+        if (!isNetworkAvailable()) {
+            _uiState.update { state ->
+                state.copy(
+                    learn = state.learn.copy(
+                        errorMessage = "Você está offline. Conecte-se à internet para pedir uma nova edição à Ana."
+                    )
+                )
+            }
+            return
+        }
+
+        learnSyncJob?.cancel()
+        learnSyncJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    learn = it.learn.copy(
+                        isManualRefreshing = true,
+                        errorMessage = null,
+                        noticeMessage = null
+                    )
+                )
+            }
+            try {
+                val outcome = learnEditionOrchestrator.ensureEditionForCurrentSlot(forceNewEdition = true)
+                val usedNow = learnPreferences.getDailyFeedGenerationsUsed(LearnEditionSlot.formatDayKey())
+                _uiState.update { state ->
+                    when (outcome) {
+                        is LearnEditionSyncOutcome.Generated -> state.copy(
+                            learn = state.learn.copy(
+                                isManualRefreshing = false,
+                                dailyGenerationsUsed = usedNow,
+                                noticeMessage = "Nova edição da Ana: ${outcome.topicTitle}"
+                            )
+                        )
+                        LearnEditionSyncOutcome.DailyQuotaReached -> state.copy(
+                            learn = state.learn.copy(
+                                isManualRefreshing = false,
+                                dailyGenerationsUsed = usedNow,
+                                errorMessage = "Limite diário de ${LearnPreferences.MAX_DAILY_FEED_GENERATIONS} edições atingido. Volte amanhã!"
+                            )
+                        )
+                        LearnEditionSyncOutcome.OfflineCacheOnly -> state.copy(
+                            learn = state.learn.copy(
+                                isManualRefreshing = false,
+                                errorMessage = "Sem conexão no momento. Exibindo edições em cache."
+                            )
+                        )
+                        is LearnEditionSyncOutcome.Failed -> state.copy(
+                            learn = state.learn.copy(
+                                isManualRefreshing = false,
+                                errorMessage = "Não foi possível gerar uma nova edição agora. Tente novamente em instantes."
+                            )
+                        )
+                        else -> state.copy(
+                            learn = state.learn.copy(
+                                isManualRefreshing = false,
+                                dailyGenerationsUsed = usedNow
+                            )
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Manual learn refresh failed", t)
+                _uiState.update {
+                    it.copy(
+                        learn = it.learn.copy(
+                            isManualRefreshing = false,
+                            errorMessage = "Não foi possível atualizar agora. Tente novamente."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectLearnLanguageAndLevel(nativeLanguage: String, targetLanguage: String, level: LearnLevel) {
+        stopLearnAudioAndSequence()
+        learnPreferences.nativeLanguage = nativeLanguage
+        learnPreferences.targetLanguage = targetLanguage
+        learnPreferences.cefrLevel = level
+        _uiState.update { state ->
+            state.copy(
+                learn = state.learn.copy(
+                    nativeLanguage = nativeLanguage,
+                    targetLanguage = targetLanguage,
+                    cefrLevel = level,
+                    showOnlySaved = false,
+                    isSearchActive = false,
+                    searchQuery = "",
+                    lightboxTarget = null,
+                    errorMessage = null,
+                    noticeMessage = null
+                )
+            )
+        }
+        openLearnChannel()
+    }
+
+    fun toggleLearnSearch() {
+        _uiState.update { state ->
+            val nextActive = !state.learn.isSearchActive
+            state.copy(
+                learn = state.learn.copy(
+                    isSearchActive = nextActive,
+                    searchQuery = if (nextActive) state.learn.searchQuery else ""
+                )
+            )
+        }
+    }
+
+    fun updateLearnSearchQuery(query: String) {
+        _uiState.update { state ->
+            state.copy(learn = state.learn.copy(searchQuery = query))
+        }
+    }
+
+    fun toggleLearnSavedFilter() {
+        _uiState.update { state ->
+            state.copy(learn = state.learn.copy(showOnlySaved = !state.learn.showOnlySaved))
+        }
+    }
+
+    fun toggleSaveLearnItem(itemId: Long) {
+        val current = _uiState.value.learn.feedItems.firstOrNull { it.id == itemId } ?: return
+        val nextSaved = !current.isSaved
+        _uiState.update { state ->
+            state.copy(
+                learn = state.learn.copy(
+                    noticeMessage = if (nextSaved) "Mensagem salva permanentemente ★" else "Removida das salvas"
+                )
+            )
+        }
+        viewModelScope.launch {
+            learnFeedRepository.setSaved(itemId, nextSaved)
+        }
+    }
+
+    fun answerLearnQuiz(itemId: Long, selectedIndex: Int) {
+        viewModelScope.launch {
+            learnFeedRepository.recordQuizSelection(itemId, selectedIndex)
+        }
+    }
+
+    fun clearLearnConversation(keepSaved: Boolean) {
+        stopLearnAudioAndSequence()
+        val nativeLang = _uiState.value.learn.nativeLanguage
+        val targetLang = _uiState.value.learn.targetLanguage
+        viewModelScope.launch {
+            learnFeedRepository.clearConversation(
+                nativeLanguage = nativeLang,
+                targetLanguage = targetLang,
+                keepSaved = keepSaved
+            )
+            _uiState.update { state ->
+                state.copy(
+                    learn = state.learn.copy(
+                        noticeMessage = if (keepSaved) {
+                            "Conversa limpa mantendo suas mensagens salvas."
+                        } else {
+                            "Conversa do canal limpa."
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    fun recoverLearnItemMedia(item: LearnFeedItem) {
+        if (item.id in _uiState.value.learn.recoveringItemIds) return
+        if (!isNetworkAvailable()) {
+            _uiState.update { state ->
+                state.copy(
+                    learn = state.learn.copy(
+                        noticeMessage = "Conecte-se à internet para recuperar a imagem."
+                    )
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(learn = state.learn.copy(recoveringItemIds = state.learn.recoveringItemIds + item.id))
+            }
+            try {
+                val recovered = learnEditionOrchestrator.recoverMediaForItem(item.id)
+                _uiState.update { state ->
+                    state.copy(
+                        learn = state.learn.copy(
+                            recoveringItemIds = state.learn.recoveringItemIds - item.id,
+                            noticeMessage = if (recovered) "Mídia recuperada com sucesso!" else "Não foi possível recuperar a mídia agora."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                _uiState.update { state ->
+                    state.copy(learn = state.learn.copy(recoveringItemIds = state.learn.recoveringItemIds - item.id))
+                }
+            }
+        }
+    }
+
+    fun openLearnLightbox(target: LearnLightboxTarget?) {
+        _uiState.update { state ->
+            state.copy(learn = state.learn.copy(lightboxTarget = target))
+        }
+    }
+
+    fun speakLearnPhrase(phraseKey: String, text: String, languageCode: String) {
+        if (text.isBlank()) return
+        learnSequenceJob?.cancel()
+        learnSequenceJob = null
+        _uiState.update { state ->
+            state.copy(
+                learn = state.learn.copy(
+                    activeSequenceItemId = null,
+                    activeSequenceIndex = -1
+                )
+            )
+        }
+        chatbotVoicePlayer.togglePlayback(
+            messageId = "${LEARN_PHRASE_AUDIO_PREFIX}$phraseKey",
+            rawMarkdownText = text,
+            languageCode = languageCode
+        )
+    }
+
+    fun toggleSpeakLearnItem(item: LearnFeedItem) {
+        learnSequenceJob?.cancel()
+        learnSequenceJob = null
+        _uiState.update { state ->
+            state.copy(
+                learn = state.learn.copy(
+                    activeSequenceItemId = null,
+                    activeSequenceIndex = -1
+                )
+            )
+        }
+        val spokenText = buildString {
+            if (item.payload.targetPhrase.isNotBlank()) append(item.payload.targetPhrase.trim())
+            if (item.payload.exampleTarget.isNotBlank() &&
+                !item.payload.exampleTarget.equals(item.payload.targetPhrase, ignoreCase = true)
+            ) {
+                if (isNotEmpty()) append(". ")
+                append(item.payload.exampleTarget.trim())
+            }
+            if (isEmpty()) {
+                val seq = extractLearnSequencePhrases(item)
+                if (seq.isNotEmpty()) append(seq.first())
+            }
+        }
+        if (spokenText.isBlank()) return
+        chatbotVoicePlayer.togglePlayback(
+            messageId = "${LEARN_ITEM_AUDIO_PREFIX}${item.id}",
+            rawMarkdownText = spokenText,
+            languageCode = item.targetLanguage
+        )
+    }
+
+    fun toggleSpeakLearnSequence(item: LearnFeedItem) {
+        if (_uiState.value.learn.activeSequenceItemId == item.id) {
+            stopLearnAudioAndSequence()
+            return
+        }
+        val phrases = extractLearnSequencePhrases(item)
+        if (phrases.isEmpty()) {
+            toggleSpeakLearnItem(item)
+            return
+        }
+        stopLearnAudioAndSequence()
+        learnSequenceJob = viewModelScope.launch {
+            _uiState.update { state ->
+                state.copy(
+                    learn = state.learn.copy(
+                        activeSequenceItemId = item.id,
+                        activeSequenceIndex = 0
+                    )
+                )
+            }
+            try {
+                phrases.forEachIndexed { index, phrase ->
+                    _uiState.update { state ->
+                        state.copy(
+                            learn = state.learn.copy(
+                                activeSequenceItemId = item.id,
+                                activeSequenceIndex = index
+                            )
+                        )
+                    }
+                    val msgId = "${LEARN_SEQ_AUDIO_PREFIX}${item.id}_$index"
+                    chatbotVoicePlayer.togglePlayback(
+                        messageId = msgId,
+                        rawMarkdownText = phrase,
+                        languageCode = item.targetLanguage
+                    )
+                    val startWait = SystemClock.elapsedRealtime()
+                    while (SystemClock.elapsedRealtime() - startWait < 1500L) {
+                        val a = chatbotVoicePlayer.audioState.value
+                        if (a.playingMessageId == msgId || a.synthesizingMessageId == msgId) break
+                        delay(50L)
+                    }
+                    val playWait = SystemClock.elapsedRealtime()
+                    while (SystemClock.elapsedRealtime() - playWait < 9000L) {
+                        val a = chatbotVoicePlayer.audioState.value
+                        if (a.playingMessageId != msgId && a.synthesizingMessageId != msgId) break
+                        delay(100L)
+                    }
+                    delay(260L)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { state ->
+                    state.copy(
+                        learn = state.learn.copy(
+                            activeSequenceItemId = null,
+                            activeSequenceIndex = -1
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun startPracticeWithAnaFromLearn(item: LearnFeedItem) {
+        stopLearnAudioAndSequence()
+        val targetName = AvailableLanguages.find(item.targetLanguage).displayName
+        val focusPhrase = item.payload.targetPhrase.ifBlank {
+            extractLearnSequencePhrases(item).firstOrNull().orEmpty()
+        }
+        val prompt = buildString {
+            append("Ana, quero praticar o conteúdo do Canal Aprender de ")
+            append(targetName)
+            append(" (nível ")
+            append(item.cefrLevel.cefrBadge)
+            append("): \"")
+            append(item.payload.headline)
+            append("\".")
+            if (focusPhrase.isNotBlank()) {
+                append(" Frase-chave: \"")
+                append(focusPhrase)
+                append("\".")
+            }
+            append(" Vamos simular um diálogo curto em que você inicia a conversa em ")
+            append(targetName)
+            append(" e me corrige com naturalidade?")
+        }
+        startNewChatbotConversation()
+        sendChatbotMessage(prompt, clearDraft = true)
+    }
+
+    fun dismissLearnError() {
+        _uiState.update { state ->
+            state.copy(learn = state.learn.copy(errorMessage = null))
+        }
+    }
+
+    fun dismissLearnNotice() {
+        _uiState.update { state ->
+            state.copy(learn = state.learn.copy(noticeMessage = null))
+        }
+    }
+
+    private fun stopLearnVoiceIfActive() {
+        val audio = chatbotVoicePlayer.audioState.value
+        val activeId = audio.playingMessageId ?: audio.synthesizingMessageId
+        if (activeId != null && (
+                activeId.startsWith(LEARN_ITEM_AUDIO_PREFIX) ||
+                    activeId.startsWith(LEARN_PHRASE_AUDIO_PREFIX) ||
+                    activeId.startsWith(LEARN_SEQ_AUDIO_PREFIX)
+                )
+        ) {
+            chatbotVoicePlayer.stop()
+        }
+    }
+
+    private fun stopLearnAudioAndSequence() {
+        learnSequenceJob?.cancel()
+        learnSequenceJob = null
+        stopLearnVoiceIfActive()
+        _uiState.update { state ->
+            state.copy(
+                learn = state.learn.copy(
+                    activeSequenceItemId = null,
+                    activeSequenceIndex = -1
+                )
+            )
+        }
+    }
+
+    fun onLearnDismissed() {
+        stopLearnAudioAndSequence()
+        _uiState.update { state ->
+            state.copy(
+                learn = state.learn.copy(
+                    lightboxTarget = null,
+                    isSearchActive = false,
+                    searchQuery = "",
+                    audioFallbackNotice = null
+                )
+            )
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
         imageTranslationJob?.cancel()
         aiChatbotJob?.cancel()
+        channelPostsJob?.cancel()
+        channelDailySyncJob?.cancel()
+        channelGenerateJob?.cancel()
+        channelDrillJob?.cancel()
+        learnFeedJob?.cancel()
+        learnSyncJob?.cancel()
+        learnSequenceJob?.cancel()
         liveVoiceTranslationJob?.cancel()
         finalVoiceTranslationJob?.cancel()
         autoCollapseJob?.cancel()

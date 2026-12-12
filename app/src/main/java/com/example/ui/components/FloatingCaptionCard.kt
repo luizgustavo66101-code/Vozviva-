@@ -150,24 +150,35 @@ fun FloatingCaptionCard(
                 .fillMaxWidth()
                 .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp)
         ) {
-            // Original spoken speech section (always visible with compact clickable language pill)
+            // Original spoken speech section (language pill fades out while actively speaking)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                CompactLanguagePill(
-                    language = sourceInfo,
-                    roleDescription = "Idioma original",
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    interactionSource = sourceInteraction,
-                    testTag = "voice_source_lang_btn",
-                    onClick = onOpenSourcePicker,
+                Box(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .padding(end = 8.dp)
-                )
+                        .height(48.dp)
+                        .padding(end = 8.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isActivelySpeaking,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(140))
+                    ) {
+                        CompactLanguagePill(
+                            language = sourceInfo,
+                            roleDescription = "Idioma original",
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            interactionSource = sourceInteraction,
+                            testTag = "voice_source_lang_btn",
+                            onClick = onOpenSourcePicker
+                        )
+                    }
+                }
 
                 TranslationLatencyBadge(
                     latencyMs = latencyMs,
@@ -264,24 +275,35 @@ fun FloatingCaptionCard(
                 }
             }
 
-            // Translated Section (always visible with compact clickable language pill)
+            // Translated Section (language pill and action icons fade out while actively speaking)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                CompactLanguagePill(
-                    language = targetInfo,
-                    roleDescription = "Idioma da tradução",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    interactionSource = targetInteraction,
-                    testTag = "voice_target_lang_btn",
-                    onClick = onOpenTargetPicker,
+                Box(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .padding(end = 6.dp)
-                )
+                        .height(48.dp)
+                        .padding(end = 6.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isActivelySpeaking,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(140))
+                    ) {
+                        CompactLanguagePill(
+                            language = targetInfo,
+                            roleDescription = "Idioma da tradução",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            interactionSource = targetInteraction,
+                            testTag = "voice_target_lang_btn",
+                            onClick = onOpenTargetPicker
+                        )
+                    }
+                }
 
                 val hasTranslation = translatedText.isNotBlank()
                 Box(

@@ -113,6 +113,10 @@ class TranslationHistoryRepository(
         translationDao.clearAll()
     }
 
+    suspend fun getAllTranslationsOnce(): List<TranslationItem> = withContext(ioDispatcher) {
+        translationDao.getAllTranslationsOnce().map { it.toDomainModel() }
+    }
+
     suspend fun getSavedTranslationsOnce(): List<TranslationItem> = withContext(ioDispatcher) {
         translationDao.getSavedTranslationsOnce().map { it.toDomainModel() }
     }

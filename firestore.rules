@@ -10,7 +10,9 @@ service cloud.firestore {
 
     // Shared security helpers
     function isSignedIn() {
-      return request.auth != null;
+      return request.auth != null &&
+             (!('firebase' in request.auth.token) ||
+              request.auth.token.firebase.sign_in_provider != 'anonymous');
     }
 
     function isOwner(userId) {
@@ -31,6 +33,18 @@ service cloud.firestore {
 
     function isValidTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
+    }
+
+    function isRecentCreateTimestamp(ts) {
+      return isValidTimestamp(ts) &&
+             ts >= request.time - duration.value(300, 's');
+    }
+
+    function isMonotonicUpdate(prevUpdatedAt, nextUpdatedAt, cooldownNs) {
+      return isValidTimestamp(nextUpdatedAt) &&
+             prevUpdatedAt is timestamp &&
+             nextUpdatedAt >= prevUpdatedAt &&
+             request.time >= prevUpdatedAt + duration.value(cooldownNs, 'ns');
     }
 
     function isValidOptionalString(data, field, maxLen) {
@@ -112,6 +126,7 @@ service cloud.firestore {
              data.text.size() <= 16000 &&
              data.orderIndex is int &&
              data.orderIndex >= 0 &&
+             data.orderIndex <= 5000 &&
              data.clientCreatedAtMs is int &&
              data.clientCreatedAtMs >= 0 &&
              isValidTimestamp(data.createdAt) &&
@@ -157,13 +172,16 @@ service cloud.firestore {
                        isValidId(userId) &&
                        incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
-                       isValidUserProfile(incoming(), userId);
+                       isValidUserProfile(incoming(), userId) &&
+                       isRecentCreateTimestamp(incoming().createdAt) &&
+                       incoming().updatedAt >= incoming().createdAt;
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       isMonotonicUpdate(existing().updatedAt, incoming().updatedAt, 2000000000) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']);
 
       allow delete: if isOwner(userId) && isValidId(userId);
@@ -196,13 +214,16 @@ service cloud.firestore {
                            'createdAt',
                            'updatedAt'
                          ]) &&
-                         isValidSavedTranslation(incoming());
+                         isValidSavedTranslation(incoming()) &&
+                         isRecentCreateTimestamp(incoming().createdAt) &&
+                         incoming().updatedAt >= incoming().createdAt;
 
         allow update: if isOwner(userId) &&
                          isValidId(translationId) &&
                          isValidSavedTranslation(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                         isMonotonicUpdate(existing().updatedAt, incoming().updatedAt, 1000000000) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'pronunciation',
                            'detectedLanguage',
@@ -239,13 +260,16 @@ service cloud.firestore {
                            'createdAt',
                            'updatedAt'
                          ]) &&
-                         isValidDictionaryPhrase(incoming());
+                         isValidDictionaryPhrase(incoming()) &&
+                         isRecentCreateTimestamp(incoming().createdAt) &&
+                         incoming().updatedAt >= incoming().createdAt;
 
         allow update: if isOwner(userId) &&
                          isValidId(phraseId) &&
                          isValidDictionaryPhrase(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                         isMonotonicUpdate(existing().updatedAt, incoming().updatedAt, 1000000000) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'pronunciation',
                            'updatedAt'
@@ -277,13 +301,16 @@ service cloud.firestore {
                            'createdAt',
                            'updatedAt'
                          ]) &&
-                         isValidChatbotConversation(incoming());
+                         isValidChatbotConversation(incoming()) &&
+                         isRecentCreateTimestamp(incoming().createdAt) &&
+                         incoming().updatedAt >= incoming().createdAt;
 
         allow update: if isOwner(userId) &&
                          isValidId(conversationId) &&
                          isValidChatbotConversation(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                         isMonotonicUpdate(existing().updatedAt, incoming().updatedAt, 500000000) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'title',
                            'pinned',
@@ -318,6 +345,8 @@ service cloud.firestore {
                              'updatedAt'
                            ]) &&
                            isValidChatbotMessage(incoming()) &&
+                           isRecentCreateTimestamp(incoming().createdAt) &&
+                           incoming().updatedAt >= incoming().createdAt &&
                            existsAfter(/databases/$(database)/documents/users/$(userId)/chatbot_conversations/$(conversationId));
 
           allow update: if isOwner(userId) &&
@@ -327,6 +356,7 @@ service cloud.firestore {
                            incoming().role == existing().role &&
                            incoming().createdAt == existing().createdAt &&
                            incoming().clientCreatedAtMs == existing().clientCreatedAtMs &&
+                           isMonotonicUpdate(existing().updatedAt, incoming().updatedAt, 500000000) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'text',
                              'orderIndex',
@@ -378,12 +408,15 @@ service cloud.firestore {
                            'createdAt',
                            'updatedAt'
                          ]) &&
-                         isValidUserPreferences(incoming());
+                         isValidUserPreferences(incoming()) &&
+                         isRecentCreateTimestamp(incoming().createdAt) &&
+                         incoming().updatedAt >= incoming().createdAt;
 
         allow update: if isOwner(userId) &&
                          prefId == 'app' &&
                          isValidUserPreferences(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
+                         isMonotonicUpdate(existing().updatedAt, incoming().updatedAt, 1000000000) &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'voiceSource',
                            'voiceTarget',

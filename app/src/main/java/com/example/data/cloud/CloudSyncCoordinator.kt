@@ -206,7 +206,84 @@ class CloudSyncCoordinator(
     }
 
     fun dismissErrors() {
-        _accountState.update { it.copy(authErrorMessage = null, syncErrorMessage = null) }
+        _accountState.update {
+            it.copy(
+                authErrorMessage = null,
+                syncErrorMessage = null,
+                accountActionNotice = null
+            )
+        }
+    }
+
+    fun deleteAccountAndAllData(
+        activityContext: Context,
+        wipeAllLocalData: suspend () -> Unit
+    ) {
+        if (_accountState.value.isAuthBusy) return
+        if (!isNetworkAvailable()) {
+            _accountState.update {
+                it.copy(
+                    authErrorMessage = appContext.getString(com.example.R.string.account_delete_offline_error),
+                    accountActionNotice = null
+                )
+            }
+            return
+        }
+
+        _accountState.update {
+            it.copy(
+                isAuthBusy = true,
+                authErrorMessage = null,
+                syncErrorMessage = null,
+                accountActionNotice = null
+            )
+        }
+
+        scope.launch {
+            val outcome = authManager.deleteCurrentAccount(activityContext) { uid ->
+                stopSyncSessionAndWait()
+                firestoreRepo.deleteAllUserData(uid).getOrThrow()
+                clearConfirmedSetsForUser(uid)
+            }
+
+            when (outcome) {
+                AccountDeleteOutcome.Success -> {
+                    syncPrefs.edit().clear().apply()
+                    withContext(NonCancellable) {
+                        wipeAllLocalData()
+                    }
+                    handleSignedOutState()
+                    _accountState.update {
+                        it.copy(
+                            accountActionNotice = appContext.getString(com.example.R.string.account_delete_success_notice)
+                        )
+                    }
+                }
+
+                AccountDeleteOutcome.Cancelled -> {
+                    _accountState.update { it.copy(isAuthBusy = false) }
+                    authManager.getCurrentUser()?.let { user ->
+                        if (syncSessionJob?.isActive != true) {
+                            startSyncSessionForUser(user, forceRestart = true)
+                        }
+                    }
+                }
+
+                is AccountDeleteOutcome.Error -> {
+                    _accountState.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            authErrorMessage = outcome.message
+                        )
+                    }
+                    authManager.getCurrentUser()?.let { user ->
+                        if (syncSessionJob?.isActive != true) {
+                            startSyncSessionForUser(user, forceRestart = true)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun handleSignedOutState() {

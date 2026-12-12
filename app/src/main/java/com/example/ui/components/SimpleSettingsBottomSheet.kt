@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +20,9 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.TranslationViewModel
 import com.example.ui.components.settings.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -27,6 +33,37 @@ fun SimpleSettingsBottomSheet(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var activeLegalTab by remember { mutableStateOf<LegalDocumentTab?>(null) }
+
+    val exportDataLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val success = try {
+                    val json = viewModel.buildUserDataExportJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { stream ->
+                            stream.write(json.toByteArray(Charsets.UTF_8))
+                            stream.flush()
+                        } ?: error("OutputStream unavailable")
+                    }
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                Toast.makeText(
+                    context,
+                    context.getString(
+                        if (success) R.string.settings_export_data_success_toast
+                        else R.string.settings_export_data_error_toast
+                    ),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -116,7 +153,9 @@ fun SimpleSettingsBottomSheet(
                         onSignInClick = { viewModel.signInWithGoogle(context) },
                         onSyncNowClick = { viewModel.syncAccountNow() },
                         onSignOutClick = { viewModel.signOutFromAccount() },
-                        onDismissError = { viewModel.dismissAccountSyncError() }
+                        onDismissError = { viewModel.dismissAccountSyncError() },
+                        onDeleteAccountClick = { viewModel.deleteAccountAndAllData(context) },
+                        onOpenLegalDocument = { tab -> activeLegalTab = tab }
                     )
 
                     SettingsListDivider()
@@ -125,7 +164,20 @@ fun SimpleSettingsBottomSheet(
                     SettingsSectionLabel(title = "Privacidade e Dados")
 
                     PrivacyAndDataSection(
-                        onClearAllLocalData = { viewModel.clearAllLocalData() }
+                        onClearAllLocalData = { viewModel.clearAllLocalData() },
+                        onOpenPrivacyPolicy = { activeLegalTab = LegalDocumentTab.PRIVACY_LGPD },
+                        onOpenTerms = { activeLegalTab = LegalDocumentTab.TERMS_OF_USE },
+                        onExportDataClick = {
+                            try {
+                                exportDataLauncher.launch("vozviva-dados.json")
+                            } catch (_: Throwable) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.settings_export_data_error_toast),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     )
 
                     SettingsListDivider()
@@ -141,5 +193,12 @@ fun SimpleSettingsBottomSheet(
                 }
             }
         }
+    }
+
+    activeLegalTab?.let { tab ->
+        LegalDocumentsSheet(
+            initialTab = tab,
+            onDismiss = { activeLegalTab = null }
+        )
     }
 }

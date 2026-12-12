@@ -347,25 +347,27 @@ class FloatingCaptionCardTest {
         composeTestRule.mainClock.advanceTimeBy(300L)
         composeTestRule.waitForIdle()
 
-        // Language pills and live speech/translation text remain visible during speech
-        composeTestRule.onNodeWithTag("voice_source_lang_btn").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("voice_target_lang_btn").assertIsDisplayed()
+        // Live speech and translation text remain visible during speech
         composeTestRule.onNodeWithText("Bom dia").assertIsDisplayed()
         composeTestRule.onNodeWithText("Good morning").assertIsDisplayed()
 
-        // Secondary action icons & history link are hidden while actively listening
+        // Language pills, secondary action icons & history link are hidden while actively listening
+        composeTestRule.onNodeWithTag("voice_source_lang_btn").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("voice_target_lang_btn").assertDoesNotExist()
         composeTestRule.onNodeWithTag("voice_swap_languages_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("speak_translation_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("copy_translation_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("btn_save_voice_translation").assertDoesNotExist()
         composeTestRule.onNodeWithText("Ver Histórico").assertDoesNotExist()
 
-        // Return to IDLE -> secondary controls reappear
+        // Return to IDLE -> language pills and secondary controls reappear
         currentStatus = TranslationStatus.IDLE
         composeTestRule.waitForIdle()
         composeTestRule.mainClock.advanceTimeBy(300L)
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("voice_source_lang_btn").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_target_lang_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("voice_swap_languages_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("speak_translation_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("copy_translation_button").assertIsDisplayed()

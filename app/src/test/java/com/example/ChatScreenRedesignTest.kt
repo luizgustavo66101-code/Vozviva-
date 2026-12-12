@@ -101,6 +101,7 @@ class ChatScreenRedesignTest {
         composeTestRule.waitForIdle()
 
         val translationCard = composeTestRule.onNodeWithTag("chat_translation_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tradução (Inglês)").assertDoesNotExist()
         composeTestRule.onNodeWithText("A tradução em tempo real aparecerá aqui...").assertIsDisplayed()
         composeTestRule.onNodeWithText("Digite na barra abaixo ou toque no microfone para ditar.").assertIsDisplayed()
 

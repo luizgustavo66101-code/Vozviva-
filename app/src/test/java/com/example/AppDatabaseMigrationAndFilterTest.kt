@@ -116,7 +116,9 @@ class AppDatabaseMigrationAndFilterTest {
                 AppDatabase.MIGRATION_2_3,
                 AppDatabase.MIGRATION_3_4,
                 AppDatabase.MIGRATION_4_5,
-                AppDatabase.MIGRATION_5_6
+                AppDatabase.MIGRATION_5_6,
+                AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -146,6 +148,19 @@ class AppDatabaseMigrationAndFilterTest {
         assertFalse(chatRepo.observeConversations().first().first().isPinned)
         chatRepo.setConversationPinned(convId, true)
         assertTrue(chatRepo.observeConversations().first().first().isPinned)
+
+        val channelRepo = com.example.data.local.ChannelRepository(migratedDb.channelDao())
+        assertTrue(channelRepo.ensureStarterPostsIfEmpty("en-US"))
+        assertTrue(channelRepo.getPostsOnce("en-US").isNotEmpty())
+
+        val learnRepo = com.example.data.learn.LearnFeedRepository(migratedDb.learnFeedDao())
+        val starterLearn = com.example.data.learn.LearnOfflineFallbackCatalog.buildStarterEdition(
+            nativeLanguage = "pt-BR",
+            targetLanguage = "en-US",
+            level = com.example.data.learn.LearnLevel.BEGINNER
+        )
+        assertTrue(learnRepo.insertEditionItems(starterLearn).isNotEmpty())
+        assertTrue(learnRepo.hasAnyItems("pt-BR", "en-US"))
 
         migratedDb.close()
     }

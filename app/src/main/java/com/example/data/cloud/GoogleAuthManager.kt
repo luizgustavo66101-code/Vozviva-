@@ -15,7 +15,9 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
@@ -31,6 +33,12 @@ sealed interface GoogleSignInOutcome {
     data class Success(val user: FirebaseUser) : GoogleSignInOutcome
     data object Cancelled : GoogleSignInOutcome
     data class Error(val message: String) : GoogleSignInOutcome
+}
+
+sealed interface AccountDeleteOutcome {
+    data object Success : AccountDeleteOutcome
+    data object Cancelled : AccountDeleteOutcome
+    data class Error(val message: String) : AccountDeleteOutcome
 }
 
 class GoogleAuthManager(context: Context) {
@@ -182,6 +190,100 @@ class GoogleAuthManager(context: Context) {
             } finally {
                 ensureFirebaseInitialized()?.signOut()
             }
+        }
+    }
+
+    private suspend fun requestGoogleCredential(activityContext: Context): Pair<AuthCredential?, AccountDeleteOutcome?> {
+        val clientId = resolveWebClientId()
+            ?: return null to AccountDeleteOutcome.Error(appContext.getString(R.string.account_auth_config_missing))
+        val uiContext = (activityContext as? Activity) ?: activityContext
+        return try {
+            val credentialManager = CredentialManager.create(uiContext)
+            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(signInOption)
+                .build()
+            val cred = credentialManager.getCredential(uiContext, request).credential
+            if (cred is CustomCredential &&
+                cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
+                val idToken = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                GoogleAuthProvider.getCredential(idToken, null) to null
+            } else {
+                null to AccountDeleteOutcome.Error(appContext.getString(R.string.account_auth_unexpected_credential))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: GetCredentialCancellationException) {
+            null to AccountDeleteOutcome.Cancelled
+        } catch (_: NoCredentialException) {
+            null to AccountDeleteOutcome.Error(appContext.getString(R.string.account_auth_no_credential))
+        } catch (t: Throwable) {
+            null to AccountDeleteOutcome.Error(
+                t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: appContext.getString(R.string.account_delete_error_generic)
+            )
+        }
+    }
+
+    suspend fun deleteCurrentAccount(
+        activityContext: Context?,
+        beforeAuthDelete: suspend (uid: String) -> Unit
+    ): AccountDeleteOutcome {
+        val auth = ensureFirebaseInitialized()
+            ?: return AccountDeleteOutcome.Error(appContext.getString(R.string.account_auth_unavailable))
+        val user = auth.currentUser
+            ?: return AccountDeleteOutcome.Error(appContext.getString(R.string.account_delete_not_signed_in))
+
+        return try {
+            // Proactively refresh Google login before deleting cloud data if session is >4 min old
+            val lastSignInMs = user.metadata?.lastSignInTimestamp ?: 0L
+            val sessionAgeMs = if (lastSignInMs > 0L) System.currentTimeMillis() - lastSignInMs else Long.MAX_VALUE
+            if (sessionAgeMs > 4L * 60L * 1000L && activityContext != null) {
+                val (cred, err) = requestGoogleCredential(activityContext)
+                if (err != null) return err
+                if (cred != null) {
+                    user.reauthenticate(cred).await()
+                }
+            }
+
+            // Erase all cloud data BEFORE deleting the Firebase Auth account while owner token is valid
+            beforeAuthDelete(user.uid)
+
+            try {
+                user.delete().await()
+            } catch (recentLoginEx: FirebaseAuthRecentLoginRequiredException) {
+                if (activityContext == null) {
+                    return AccountDeleteOutcome.Error(appContext.getString(R.string.account_delete_reauth_required))
+                }
+                Log.w(TAG, "Recent login required for account delete; prompting Google reauth", recentLoginEx)
+                val (cred, err) = requestGoogleCredential(activityContext)
+                if (err != null) return err
+                if (cred == null) {
+                    return AccountDeleteOutcome.Error(appContext.getString(R.string.account_delete_reauth_required))
+                }
+                user.reauthenticate(cred).await()
+                user.delete().await()
+            }
+
+            withContext(NonCancellable) {
+                prefs.edit().putBoolean(KEY_EXPLICIT_SIGN_OUT, true).apply()
+                try {
+                    CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to clear credential state after account deletion: ${t.message}")
+                }
+                auth.signOut()
+            }
+            AccountDeleteOutcome.Success
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG, "Account deletion failed", t)
+            AccountDeleteOutcome.Error(
+                t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: appContext.getString(R.string.account_delete_error_generic)
+            )
         }
     }
 }

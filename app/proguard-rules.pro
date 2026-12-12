@@ -21,3 +21,11 @@
 # Firebase AI Logic & App Check
 -keep class com.google.firebase.ai.** { *; }
 -keep class com.google.firebase.appcheck.** { *; }
+
+# Release log stripping (preserve Log.w and Log.e for diagnostics)
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

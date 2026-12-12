@@ -56,6 +56,7 @@ import com.example.data.model.LanguagePickerTarget
 import com.example.data.model.TranslationMode
 import com.example.data.model.TranslationStatus
 import com.example.ui.components.*
+import com.example.ui.learn.LearnBottomSheet
 import com.example.ui.theme.AppleBlue
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -91,6 +92,7 @@ fun MainScreen(
     var historyInitialFilter by remember { mutableStateOf(HistoryFilter.ALL) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showAiChatbotSheet by remember { mutableStateOf(false) }
+    var showChannelScreen by remember { mutableStateOf(false) }
     var showCameraOverlay by remember { mutableStateOf(false) }
     var isOrbTouchActive by remember { mutableStateOf(false) }
     var isChatComposerExpanded by remember { mutableStateOf(false) }
@@ -182,6 +184,48 @@ fun MainScreen(
         return
     }
 
+    if (showChannelScreen) {
+        LearnBottomSheet(
+            state = uiState.learn,
+            onNavigateBack = {
+                viewModel.onLearnDismissed()
+                showChannelScreen = false
+            },
+            onRefreshEdition = { viewModel.refreshLearnEdition() },
+            onSelectLanguageAndLevel = { nativeLang, targetLang, level ->
+                viewModel.selectLearnLanguageAndLevel(nativeLang, targetLang, level)
+            },
+            onToggleSearch = { viewModel.toggleLearnSearch() },
+            onUpdateSearchQuery = { query -> viewModel.updateLearnSearchQuery(query) },
+            onToggleSavedFilter = { viewModel.toggleLearnSavedFilter() },
+            onClearConversation = { keepSaved -> viewModel.clearLearnConversation(keepSaved) },
+            onSpeakItem = { item -> viewModel.toggleSpeakLearnItem(item) },
+            onSpeakPhrase = { phraseKey, text, lang ->
+                viewModel.speakLearnPhrase(phraseKey, text, lang)
+            },
+            onToggleSequence = { item -> viewModel.toggleSpeakLearnSequence(item) },
+            onToggleSave = { itemId -> viewModel.toggleSaveLearnItem(itemId) },
+            onAnswerQuiz = { itemId, selectedIdx -> viewModel.answerLearnQuiz(itemId, selectedIdx) },
+            onRecoverMedia = { item -> viewModel.recoverLearnItemMedia(item) },
+            onOpenLightbox = { target -> viewModel.openLearnLightbox(target) },
+            onPracticeWithAna = { item ->
+                viewModel.onLearnDismissed()
+                showChannelScreen = false
+                viewModel.startPracticeWithAnaFromLearn(item)
+                showAiChatbotSheet = true
+            },
+            onOpenAnaChat = {
+                viewModel.onLearnDismissed()
+                showChannelScreen = false
+                showAiChatbotSheet = true
+            },
+            onDismissError = { viewModel.dismissLearnError() },
+            onDismissNotice = { viewModel.dismissLearnNotice() },
+            modifier = modifier
+        )
+        return
+    }
+
     var lastVoiceMode by remember {
         mutableStateOf(
             if (uiState.mode != TranslationMode.TEXT) uiState.mode else TranslationMode.CONTINUOUS
@@ -260,6 +304,16 @@ fun MainScreen(
                 },
                 onCloseDrawer = {
                     coroutineScope.launch { drawerState.close() }
+                },
+                onOpenChannels = {
+                    coroutineScope.launch {
+                        drawerState.close()
+                        textToolbar.hide()
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        viewModel.openLearnChannel()
+                        showChannelScreen = true
+                    }
                 },
                 accountSync = uiState.accountSync,
                 onAccountClick = {

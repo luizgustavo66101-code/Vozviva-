@@ -44,6 +44,8 @@ mlkitTranslate = "17.0.3"
 mlkitTextRecognition = "16.0.1"
 mlkitLanguageId = "17.0.6"
 composablesIconsLucide = "2.2.1"
+workRuntimeKtx = "2.10.0"
+browser = "1.8.0"
 
 
 [libraries]
@@ -102,6 +104,8 @@ mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref 
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
 composables-icons-lucide = { group = "com.composables", name = "icons-lucide-cmp", version.ref = "composablesIconsLucide" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
+androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
 
 
 [plugins]

@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.sp
+import com.example.data.ExternalUrlValidator
 
 /**
  * Renders assistant Markdown responses as clean editorial rich text (never raw ** asterisks),
@@ -174,12 +175,11 @@ object ChatbotMarkdownFormatter {
                     val splitIdx = token.indexOf("](")
                     val label = token.substring(1, splitIdx)
                     val url = token.substring(splitIdx + 2, token.length - 1).trim()
-                    val isSafeWebUrl = url.startsWith("https://", ignoreCase = true) ||
-                        url.startsWith("http://", ignoreCase = true)
-                    if (isSafeWebUrl) {
+                    val safeUrl = ExternalUrlValidator.parseSafeHttpsUrl(url)
+                    if (safeUrl != null) {
                         pushLink(
                             LinkAnnotation.Url(
-                                url = url,
+                                url = safeUrl,
                                 styles = TextLinkStyles(
                                     style = SpanStyle(
                                         color = accentColor,
@@ -248,7 +248,8 @@ object ChatbotMarkdownFormatter {
                 .replace(Regex("""\[([^\]]+)]\(([^)]+)\)""")) { match ->
                     val label = match.groupValues[1]
                     val url = match.groupValues[2]
-                    if (url.startsWith("http", ignoreCase = true)) "$label ($url)" else label
+                    val safeUrl = ExternalUrlValidator.parseSafeHttpsUrl(url)
+                    if (safeUrl != null) "$label ($safeUrl)" else label
                 }
                 .replace(Regex("""`([^`]+)`"""), "$1")
                 .replace(Regex("""\*\*(.+?)\*\*"""), "$1")

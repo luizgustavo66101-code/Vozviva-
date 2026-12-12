@@ -448,3 +448,151 @@ test("Preferences 'app': valid doc works, arbitrary preference doc IDs and out-o
       })
   );
 });
+
+test("Anti-abuse: anonymous provider tokens are denied even if UID matches", async () => {
+  const anonDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      firebase: { sign_in_provider: "anonymous" },
+    })
+    .firestore();
+  const googleDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      firebase: { sign_in_provider: "google.com" },
+    })
+    .firestore();
+  const ts = pastDate(5000);
+
+  await assertFails(
+    anonDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Anon",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(anonDb.collection("users").doc(ALICE_UID).get());
+
+  await assertSucceeds(
+    googleDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Anti-abuse: stale createdAt (>300s) and excessive message orderIndex (>5000) are denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const staleTs = pastDate(360_000);
+  const freshTs = pastDate(5000);
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      createdAt: staleTs,
+      updatedAt: staleTs,
+    })
+  );
+
+  const convRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("chatbot_conversations")
+    .doc("conv_cap");
+  const msgOverCapRef = convRef.collection("messages").doc("msg_over_cap");
+
+  const batch = aliceDb.batch();
+  batch.set(convRef, {
+    title: "Chat",
+    pinned: false,
+    clientCreatedAtMs: 1700000001000,
+    clientUpdatedAtMs: 1700000001000,
+    createdAt: freshTs,
+    updatedAt: freshTs,
+  });
+  batch.set(msgOverCapRef, {
+    role: "USER",
+    text: "Spam message",
+    orderIndex: 5001,
+    clientCreatedAtMs: 1700000001000,
+    createdAt: freshTs,
+    updatedAt: freshTs,
+  });
+  await assertFails(batch.commit());
+});
+
+test("Anti-abuse: backwards updatedAt and rapid sub-cooldown updates are denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  // Create user profile with old enough timestamp so monotonic check can be tested separately
+  const initialTs = pastDate(10_000);
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      createdAt: initialTs,
+      updatedAt: initialTs,
+    })
+  );
+
+  // Backwards updatedAt (< existing updatedAt) must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Alice Rewind",
+      updatedAt: pastDate(20_000),
+    })
+  );
+
+  // Rapid update within 1s cooldown on saved_translations must fail
+  const recentTs = pastDate(100);
+  const trRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("saved_translations")
+    .doc("tr_rapid");
+  await assertSucceeds(
+    trRef.set({
+      originalText: "Hello",
+      translatedText: "Olá",
+      sourceLanguage: "en-US",
+      targetLanguage: "pt-BR",
+      detectedLanguage: "Inglês → Português",
+      clientCreatedAtMs: 1700000005000,
+      createdAt: recentTs,
+      updatedAt: recentTs,
+    })
+  );
+  await assertFails(
+    trRef.update({
+      pronunciation: "o-lá",
+      updatedAt: recentTs,
+    })
+  );
+
+  // Rapid update within 500ms cooldown on chatbot_conversations must fail
+  const convRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("chatbot_conversations")
+    .doc("conv_rapid");
+  const convTs = pastDate(50);
+  await assertSucceeds(
+    convRef.set({
+      title: "Chat rápido",
+      pinned: false,
+      clientCreatedAtMs: 1700000006000,
+      clientUpdatedAtMs: 1700000006000,
+      createdAt: convTs,
+      updatedAt: convTs,
+    })
+  );
+  await assertFails(
+    convRef.update({
+      pinned: true,
+      clientUpdatedAtMs: 1700000006010,
+      updatedAt: convTs,
+    })
+  );
+});

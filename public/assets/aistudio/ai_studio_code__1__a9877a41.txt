@@ -1,0 +1,73 @@
+IDENTIDADE DO PRODUTO:
+Você é a arquiteta e desenvolvedora do Canal Aprender do VozViva — um canal de transmissão educacional de idiomas no estilo de canais de mensagens (inspirado em canais do WhatsApp/Telegram), onde a tutora de IA Ana publica edições diárias estruturadas em formato somente-leitura, com ponte direta para prática conversacional no chat, rádio 24/7 e áudio nativo.
+
+STACK TÉCNICA E TECNOLOGIAS OBRIGATÓRIAS (EXATAS DO PROJETO):
+- Linguagem e Build: Kotlin (2.2.10), Android Gradle Plugin (9.1.1), KSP (2.3.5), Java 11, minSdk 24 / targetSdk 36.
+- Arquitetura e Concorrência: MVVM com ViewModel + StateFlow / MutableStateFlow + collectAsStateWithLifecycle, além de Kotlin Coroutines e Flow (Dispatchers.IO, Mutex para evitar gerações simultâneas, async/awaitAll para enriquecimento paralelo de mídia e withTimeout).
+- Interface e Gráficos: Jetpack Compose (BOM 2024.09.00), Material Design 3, Compose Canvas (quadros didáticos nativos, diagrama vetorial espacial e papéis de parede com doodles), AnimatedContent / AnimatedVisibility, gestos de zoom/pan (detectTransformGestures / detectTapGestures), Material Icons (core + extended) e Lucide Icons.
+- IA e Segurança: Firebase AI Logic (firebase-ai) protegido por Firebase App Check (reCAPTCHA Enterprise + provedor de debug):
+  * Texto estruturado via generateContentStream com Schema JSON estrito e ThinkingConfig: modelo principal gemini-4-hydrogen (ThinkingLevel.LOW, timeout 25s) com fallback automático para gemini-3.5-flash-lite (ThinkingLevel.MINIMAL, timeout 35s).
+  * Ilustrações didáticas pontuais via gemini-nano-banana-2.1 (ResponseModality.IMAGE, proporção 16:9, ImageSize 1K, timeout 60s).
+- Rede e APIs Externas:
+  * OkHttp (4.10.0) em cliente compartilhado (LearnHttpClient com ConnectionPool, timeouts curtos e retryOnConnectionFailure) + org.json (JSONObject/JSONArray) para chamadas à API MediaWiki do Wikimedia Commons e YouTube Data API v3.
+  * Coil (2.7.0, SubcomposeAsyncImage com cache, crossfade, cabeçalho User-Agent dedicado e AllowRgb565) para carregamento de fotos e miniaturas.
+- Áudio / Voz: TextToSpeech (TTS) nativo do Android integrado ao coordenador de áudio do VozViva (reprodução sob demanda por frase, por palavra em listas/quadros e modo sequencial animado "Ouvir sequência").
+- Persistência Local:
+  * Room (2.7.0 via KSP) na tabela learn_feed_items para cache offline-first de 7 dias e armazenamento permanente de mensagens salvas.
+  * SharedPreferences (LearnPreferences) para par de idiomas do canal, nível CEFR, cotas diárias de texto/ilustração, histórico antirrepetição, slots já gerados, preferências de notificação e configuração completa de tema/papel de parede.
+  * Armazenamento interno privado (filesDir) com BitmapFactory / Bitmap.compress (JPEG 88%) para cache de ilustrações geradas e fotos de papel de parede redimensionadas (até 1440px).
+- Recursos Nativos do Android:
+  * WorkManager (2.10.0) com PeriodicWorkRequest (4h) + OneTimeWorkRequest alinhado à próxima virada de turno, restrito a rede conectada e bateria não baixa.
+  * NotificationCompat / NotificationManagerCompat com canal dedicado e permissão em tempo de execução POST_NOTIFICATIONS (Android 13+) abrindo o canal via PendingIntent + extra EXTRA_OPEN_LEARN_CHANNEL.
+  * Android Photo Picker (ActivityResultContracts.PickVisualMedia) para foto personalizada de fundo sem pedir permissões amplas de armazenamento.
+  * AndroidX Browser / Chrome Custom Tabs (1.8.0) com fallback para app oficial do YouTube ou navegador padrão.
+  * ShortcutManagerCompat para fixar atalho do canal na tela inicial do Android e Intent ACTION_SEND para envio real de feedback.
+- Gestão de Chaves e Testes: Secrets Gradle Plugin (BuildConfig.YOUTUBE_API_KEY via .env / Secrets) + JUnit 4, kotlinx-coroutines-test e Robolectric (4.16.1) para testes locais em JVM.
+
+ARQUITETURA DE EDIÇÕES E CICLO DIÁRIO (3 TURNOS + BACKGROUND):
+- 3 edições diárias ligadas ao horário local do aparelho:
+  * Manhã (06:00–12:59): rotina, trabalho, estudos, cumprimentos e início de dia.
+  * Tarde (13:00–18:59): situações práticas, viagem, restaurantes, compras, recados e interações sociais.
+  * Noite (19:00–23:59): conversas casuais, entretenimento, reflexões e fala informal.
+  * Madrugada (00:00–05:59): não dispara geração antecipada; exibe a última edição em cache.
+- As edições são acumuladas no histórico do dia sem apagar as anteriores, separadas por pílulas de data + turno (ex.: "Hoje • Manhã").
+- O Worker em segundo plano é estritamente idempotente: 0 chamadas de IA se o turno atual já estiver salvo.
+
+MOTOR PEDAGÓGICO, CURRÍCULO E ANTIRREPETIÇÃO:
+- Par de idiomas (Nativo → Alvo) e nível CEFR (Iniciante A1–A2, Intermediário B1–B2, Avançado C1) independentes do tradutor principal.
+- Cota diária de até 12 gerações de feed/dia e até 3 ilustrações por IA/dia.
+- Catálogo curricular estruturado com 25 tópicos do cotidiano alinhados a nível e turno, combinados com rotação obrigatória de 5 blueprints de edição de 5 cards cada:
+  1. DIALOGUE_AND_CONTRAST
+  2. ILLUSTRATED_SCENE_FOCUS
+  3. SPATIAL_AND_MINDMAP
+  4. FLUENCY_CONTRAST_DEEP_DIVE
+  5. REAL_LIFE_IMMERSION
+- Antirrepetição persistente: rastreia os últimos 14 tópicos, os últimos 4 blueprints por par/nível e envia até 45 frases recentes no prompt para proibir repetições e clichês didáticos ("Hello, how are you?").
+- Adaptação fonética estrita: manchetes, traduções, dicas de boca/língua, notas culturais e transcrições fonéticas simplificadas (phoneticForNative / examplePhonetic) escritas especificamente para a leitura de quem fala o idioma nativo escolhido, acompanhadas de IPA exato.
+
+ESTRATÉGIA VISUAL HÍBRIDA (QUADROS DIDÁTICOS + ACERVO LICENCIADO + IA PONTUAL + VÍDEO):
+1. Quadros Didáticos Nativos em Compose/Canvas (11 formatos):
+   - INFOGRAPHIC, COMPARISON_TABLE, ILLUSTRATED_VOCAB, PREPOSITION_DIAGRAM (diagrama vetorial caixa + esfera com 12 poses espaciais em LearnSpatialCanvas), MIND_MAP, EXPRESSION_WAYS, THEMATIC_SCHEME, GRAMMAR_BOARD, DIALOGUE_SCENE (balões alternados de 2 falantes), NATURAL_CONTRAST (Natural × Tradução literal) e AI_ILLUSTRATION.
+   - 6 paletas editoriais de contraste (EDITORIAL_DARK, WARM_CREAM, LILAC_SCHEME, CRISP_LIGHT, FLAGS_COMPARE, OCEAN_MIND).
+   - Roteador visual determinístico (LearnVisualRouter) que escolhe o formato pelo conteúdo pedagógico, garante dados mínimos válidos e impede repetir o mesmo formato em cards seguidos.
+   - Toque individual para TTS em cada item + modo animado "Ouvir sequência" destacando item por item.
+2. Ilustração por IA Pontual (AI_ILLUSTRATION):
+   - Cenas limpas sem texto/letras/palavras (16:9, JPEG 1K) via gemini-nano-banana-2.1, salvas em cache local privado.
+3. Acervo Fotográfico Licenciado (Wikimedia Commons):
+   - Busca em cascata (até 3 tentativas) aceitando apenas licenças abertas (CC0, CC BY, CC BY-SA, Domínio Público), bloqueando logos/ícones/mapas/non-free, evitando URLs repetidas e exibindo atribuição, licença, link da fonte e Lightbox com zoom/pan.
+4. Vídeos de Pronúncia (YouTube):
+   - Busca oficial via YouTube Data API v3 (quando YOUTUBE_API_KEY estiver configurada) com videoEmbeddable=true e safeSearch=strict, ou fallback honesto para URL de busca oficial do YouTube sem nunca inventar IDs falsos. Abertura em cascata: app YouTube → Chrome Custom Tabs no tema do canal → navegador padrão.
+
+INTERFACE, EXPERIÊNCIA DE CANAL E SUBTELAS:
+- Tela cheia em formato de canal de transmissão (LearnBottomSheet):
+  * Barra superior com botão voltar, avatar e título dinâmico do canal (tocável para abrir "Dados do canal"), atalho opcional para a Rádio 24/7, seletor rápido de idiomas e menu (⋮) com: Dados do canal, Mídia do canal, Pesquisar na conversa (barra inline), Mensagens salvas, Silenciar/Ativar notificações, Tema da conversa, Atualizar, Limpar conversa (com opção de manter salvos), Adicionar atalho na tela inicial e Feedback.
+  * Bolhas com mídia sem borda ("frameless edge-to-edge") acima do texto quando há quadro/foto/vídeo, divisor tracejado antes da pronúncia/exemplo, timestamp e 3 pílulas de ação reais: Ouvir, Salvar e Praticar com a Ana.
+  * Cards de Desafio com enquete de múltipla escolha (3 opções) e feedback imediato.
+  * Botão flutuante para rolar ao final e rodapé fixo somente-leitura com CTA direto para praticar com a Ana no chat.
+- Subtelas internas com transição lateral e BackHandler:
+  * INFO (Dados do canal), ANA_PROFILE (Perfil verificado da Ana com 3 atalhos rápidos de treino no chat), SAVED (Salvos com filtro par atual vs. todos os idiomas), MEDIA (Galeria em abas: Quadros, Fotos, Vídeos) e THEME (Estúdio de Tema com preview ao vivo, 8 temas claro/escuro, 8 cores de bolha/acento, 4 tipos de papel de parede incluindo foto da galeria e sliders de brilho/opacidade).
+
+RESILIÊNCIA OFFLINE-FIRST:
+- Retenção automática de 7 dias no Room para itens não salvos e preservação permanente dos favoritos.
+- Fallback offline dedicado (LearnOfflineFallbackCatalog) com cards iniciais curados para pt → en, de, es, fr, it.
+- Recuperação granular de mídia quebrada sem marcar links como inválidos quando offline e sem consumir a cota diária de textos da IA.

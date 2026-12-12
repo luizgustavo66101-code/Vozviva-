@@ -478,113 +478,109 @@ fun TextTranslationView(
                     .fillMaxSize()
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Tradução (${targetLang.displayName})",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                color = AppleBlue,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp
-                            )
-                        )
-                        if (state.isTranslating || state.isNaturalizing || state.isProcessingImage) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(11.dp),
-                                strokeWidth = 1.6.dp,
-                                color = AppleBlue
-                            )
-                        }
-                    }
+                val isBusy = state.isTranslating || state.isNaturalizing || state.isProcessingImage
+                val hasHeaderContent = isBusy || latencyMs != null || state.translatedText.isNotBlank()
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TranslationLatencyBadge(
-                            latencyMs = latencyMs,
-                            isTranslating = state.isTranslating || state.isNaturalizing || state.isProcessingImage,
-                            modifier = Modifier.padding(end = 2.dp)
-                        )
-
-                        if (state.translatedText.isNotBlank()) {
-                            IconButton(
-                                onClick = {
-                                    if (isSpeakingTts) onStopSpeaking() else onSpeakTranslation()
-                                },
-                                modifier = Modifier
-                                    .testTag("btn_speak_chat_translation")
-                                    .size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isSpeakingTts) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = if (isSpeakingTts) "Parar leitura" else "Ouvir tradução",
-                                    tint = if (isSpeakingTts) AppleBlue else Color.White.copy(alpha = 0.78f),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    onSaveToHistory()
-                                    isSavedRecently = true
-                                    coroutineScope.launch {
-                                        delay(1500)
-                                        isSavedRecently = false
-                                    }
-                                },
-                                modifier = Modifier
-                                    .testTag("btn_save_translation")
-                                    .size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        isSavedRecently -> Icons.Filled.Check
-                                        isSaved -> Icons.Filled.Star
-                                        else -> Icons.Outlined.StarOutline
-                                    },
-                                    contentDescription = "Salvar no histórico",
-                                    tint = when {
-                                        isSavedRecently -> StatusGreen
-                                        isSaved -> Color(0xFFFFD60A)
-                                        else -> Color.White.copy(alpha = 0.78f)
-                                    },
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
-                            IconButton(
-                                onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    val clip = ClipData.newPlainText("Tradução", state.translatedText)
-                                    clipboard?.setPrimaryClip(clip)
-                                    isCopiedRecently = true
-                                    coroutineScope.launch {
-                                        delay(1500)
-                                        isCopiedRecently = false
-                                    }
-                                },
-                                modifier = Modifier
-                                    .testTag("btn_copy_translation")
-                                    .size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isCopiedRecently) Icons.Filled.Check else Icons.Default.ContentCopy,
-                                    contentDescription = "Copiar tradução",
-                                    tint = if (isCopiedRecently) StatusGreen else Color.White.copy(alpha = 0.78f),
-                                    modifier = Modifier.size(18.dp)
+                if (hasHeaderContent) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(11.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = AppleBlue
                                 )
                             }
                         }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TranslationLatencyBadge(
+                                latencyMs = latencyMs,
+                                isTranslating = isBusy,
+                                modifier = Modifier.padding(end = 2.dp)
+                            )
+
+                            if (state.translatedText.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        if (isSpeakingTts) onStopSpeaking() else onSpeakTranslation()
+                                    },
+                                    modifier = Modifier
+                                        .testTag("btn_speak_chat_translation")
+                                        .size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSpeakingTts) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = if (isSpeakingTts) "Parar leitura" else "Ouvir tradução",
+                                        tint = if (isSpeakingTts) AppleBlue else Color.White.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        onSaveToHistory()
+                                        isSavedRecently = true
+                                        coroutineScope.launch {
+                                            delay(1500)
+                                            isSavedRecently = false
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .testTag("btn_save_translation")
+                                        .size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            isSavedRecently -> Icons.Filled.Check
+                                            isSaved -> Icons.Filled.Star
+                                            else -> Icons.Outlined.StarOutline
+                                        },
+                                        contentDescription = "Salvar no histórico",
+                                        tint = when {
+                                            isSavedRecently -> StatusGreen
+                                            isSaved -> Color(0xFFFFD60A)
+                                            else -> Color.White.copy(alpha = 0.78f)
+                                        },
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val clip = ClipData.newPlainText("Tradução", state.translatedText)
+                                        clipboard?.setPrimaryClip(clip)
+                                        isCopiedRecently = true
+                                        coroutineScope.launch {
+                                            delay(1500)
+                                            isCopiedRecently = false
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .testTag("btn_copy_translation")
+                                        .size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCopiedRecently) Icons.Filled.Check else Icons.Default.ContentCopy,
+                                        contentDescription = "Copiar tradução",
+                                        tint = if (isCopiedRecently) StatusGreen else Color.White.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
+
+                    HorizontalDivider(
+                        color = Color.White.copy(alpha = 0.08f),
+                        modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)
+                    )
                 }
-
-                HorizontalDivider(
-                    color = Color.White.copy(alpha = 0.08f),
-                    modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)
-                )
 
                 Box(
                     modifier = Modifier

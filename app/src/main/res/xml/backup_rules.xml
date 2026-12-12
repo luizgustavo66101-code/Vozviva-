@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Preserve Room translation history, custom dictionary, and visual appearance preferences -->
-    <include domain="database" path="." />
-    <include domain="file" path="datastore" />
-    <!-- Never back up user-entered API keys or large downloaded offline voice models -->
+    <!-- Back up local history, dictionary, and UI preferences only with client-side encryption -->
+    <include domain="database" path="." requireFlags="clientSideEncryption" />
+    <include domain="file" path="datastore" requireFlags="clientSideEncryption" />
+    <!-- Strictly exclude encrypted local API keys, auth state, cloud sync maps, and downloaded voice models -->
     <exclude domain="sharedpref" path="vozviva_prefs.xml" />
+    <exclude domain="sharedpref" path="vozviva_auth_prefs.xml" />
+    <exclude domain="sharedpref" path="vozviva_cloud_sync_map.xml" />
     <exclude domain="file" path="sherpa_vits_models" />
 </full-backup-content>

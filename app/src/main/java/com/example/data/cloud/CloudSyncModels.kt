@@ -17,7 +17,8 @@ data class AccountSyncUiState(
     val isSyncing: Boolean = false,
     val authErrorMessage: String? = null,
     val syncErrorMessage: String? = null,
-    val lastSyncedAtMs: Long? = null
+    val lastSyncedAtMs: Long? = null,
+    val accountActionNotice: String? = null
 )
 
 @Keep

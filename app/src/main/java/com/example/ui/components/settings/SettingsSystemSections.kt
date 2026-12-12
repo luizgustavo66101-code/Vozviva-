@@ -5,8 +5,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,6 +27,9 @@ import com.example.R
 @Composable
 internal fun PrivacyAndDataSection(
     onClearAllLocalData: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit = {},
+    onOpenTerms: () -> Unit = {},
+    onExportDataClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -37,6 +43,60 @@ internal fun PrivacyAndDataSection(
             icon = Icons.Outlined.PrivacyTip,
             onClick = { showPrivacyDialog = true },
             rowTestTag = "settings_privacy_row",
+            trailing = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = SettingsPalette.TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        )
+
+        SettingsListDivider()
+
+        SettingsActionRow(
+            title = stringResource(R.string.settings_privacy_policy_title),
+            subtitle = stringResource(R.string.settings_privacy_policy_subtitle),
+            icon = Icons.Outlined.VerifiedUser,
+            onClick = onOpenPrivacyPolicy,
+            rowTestTag = "settings_privacy_policy_row",
+            trailing = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = SettingsPalette.TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        )
+
+        SettingsListDivider()
+
+        SettingsActionRow(
+            title = stringResource(R.string.settings_terms_title),
+            subtitle = stringResource(R.string.settings_terms_subtitle),
+            icon = Icons.Outlined.Description,
+            onClick = onOpenTerms,
+            rowTestTag = "settings_terms_row",
+            trailing = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = SettingsPalette.TextSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        )
+
+        SettingsListDivider()
+
+        SettingsActionRow(
+            title = stringResource(R.string.settings_export_data_title),
+            subtitle = stringResource(R.string.settings_export_data_subtitle),
+            icon = Icons.Outlined.Download,
+            onClick = onExportDataClick,
+            rowTestTag = "settings_export_data_row",
             trailing = {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,

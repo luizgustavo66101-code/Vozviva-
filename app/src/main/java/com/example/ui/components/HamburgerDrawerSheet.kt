@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.History
@@ -76,6 +77,7 @@ fun HamburgerDrawerSheet(
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseDrawer: () -> Unit,
+    onOpenChannels: () -> Unit = {},
     accountSync: AccountSyncUiState = AccountSyncUiState(),
     onAccountClick: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -246,6 +248,15 @@ fun HamburgerDrawerSheet(
             Spacer(modifier = Modifier.height(4.dp))
             HorizontalDivider(color = DrawerPalette.Hairline, thickness = 0.8.dp)
             Spacer(modifier = Modifier.height(2.dp))
+
+            DrawerNavRow(
+                icon = Icons.Outlined.AutoStories,
+                title = stringResource(R.string.menu_item_channels),
+                subtitle = stringResource(R.string.menu_item_channels_desc),
+                selected = false,
+                tag = "menu_item_nav_channels",
+                onClick = onOpenChannels
+            )
 
             DrawerNavRow(
                 icon = Icons.Default.Mic,

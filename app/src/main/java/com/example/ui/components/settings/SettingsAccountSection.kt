@@ -1,6 +1,7 @@
 package com.example.ui.components.settings
 
 import android.text.format.DateFormat
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,7 +25,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,10 +45,21 @@ internal fun SettingsAccountSection(
     onSyncNowClick: () -> Unit,
     onSignOutClick: () -> Unit,
     onDismissError: () -> Unit,
+    onDeleteAccountClick: () -> Unit = {},
+    onOpenLegalDocument: (LegalDocumentTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var showSignOutDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(accountState.accountActionNotice) {
+        val notice = accountState.accountActionNotice
+        if (!notice.isNullOrBlank()) {
+            Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+            onDismissError()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -51,6 +69,48 @@ internal fun SettingsAccountSection(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (!accountState.isSignedIn) {
+            val disclosurePrefix = stringResource(R.string.account_legal_disclosure_prefix)
+            val disclosureTerms = stringResource(R.string.account_legal_disclosure_terms)
+            val disclosureAnd = stringResource(R.string.account_legal_disclosure_and)
+            val disclosurePrivacy = stringResource(R.string.account_legal_disclosure_privacy)
+            val linkStyle = TextLinkStyles(
+                style = SpanStyle(
+                    color = SettingsPalette.CyanAccent,
+                    fontWeight = FontWeight.Medium,
+                    textDecoration = TextDecoration.Underline
+                )
+            )
+            val legalDisclosure = remember(
+                disclosurePrefix,
+                disclosureTerms,
+                disclosureAnd,
+                disclosurePrivacy
+            ) {
+                buildAnnotatedString {
+                    append(disclosurePrefix)
+                    pushLink(
+                        LinkAnnotation.Clickable(
+                            tag = "legal_terms",
+                            styles = linkStyle,
+                            linkInteractionListener = { onOpenLegalDocument(LegalDocumentTab.TERMS_OF_USE) }
+                        )
+                    )
+                    append(disclosureTerms)
+                    pop()
+                    append(disclosureAnd)
+                    pushLink(
+                        LinkAnnotation.Clickable(
+                            tag = "legal_privacy",
+                            styles = linkStyle,
+                            linkInteractionListener = { onOpenLegalDocument(LegalDocumentTab.PRIVACY_LGPD) }
+                        )
+                    )
+                    append(disclosurePrivacy)
+                    pop()
+                    append(".")
+                }
+            }
+
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = SettingsPalette.SecondarySurface.copy(alpha = 0.72f),
@@ -139,6 +199,16 @@ internal fun SettingsAccountSection(
                             )
                         }
                     }
+
+                    Text(
+                        text = legalDisclosure,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = SettingsPalette.TextSecondary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp
+                        ),
+                        modifier = Modifier.testTag("account_legal_disclosure")
+                    )
                 }
             }
         } else {
@@ -279,9 +349,9 @@ internal fun SettingsAccountSection(
                             onClick = { showSignOutDialog = true },
                             enabled = !accountState.isAuthBusy,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.85.dp, SettingsPalette.DestructiveRed.copy(alpha = 0.45f)),
+                            border = BorderStroke(0.85.dp, SettingsPalette.TextSecondary.copy(alpha = 0.4f)),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = SettingsPalette.DestructiveRed
+                                contentColor = SettingsPalette.TextPrimary
                             ),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -299,6 +369,39 @@ internal fun SettingsAccountSection(
                                 fontSize = 13.sp
                             )
                         }
+                    }
+
+                    TextButton(
+                        onClick = { showDeleteAccountDialog = true },
+                        enabled = !accountState.isAuthBusy,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = SettingsPalette.DestructiveRed
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_account_delete")
+                    ) {
+                        if (accountState.isAuthBusy) {
+                            CircularProgressIndicator(
+                                color = SettingsPalette.DestructiveRed,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteForever,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = stringResource(R.string.account_delete_cta),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }
@@ -373,6 +476,56 @@ internal fun SettingsAccountSection(
                 }
             },
             modifier = Modifier.testTag("account_sign_out_dialog")
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAccountDialog = false },
+            containerColor = SettingsPalette.SecondarySurface,
+            titleContentColor = SettingsPalette.TextPrimary,
+            textContentColor = SettingsPalette.TextSecondary,
+            title = {
+                Text(
+                    text = stringResource(R.string.account_delete_confirm_title),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.account_delete_confirm_desc),
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteAccountDialog = false },
+                    modifier = Modifier.testTag("btn_account_delete_cancel")
+                ) {
+                    Text(
+                        text = stringResource(R.string.account_delete_cancel),
+                        color = SettingsPalette.TextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        onDeleteAccountClick()
+                    },
+                    modifier = Modifier.testTag("btn_account_delete_confirm")
+                ) {
+                    Text(
+                        text = stringResource(R.string.account_delete_confirm_action),
+                        color = SettingsPalette.DestructiveRed,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            modifier = Modifier.testTag("account_delete_dialog")
         )
     }
 }

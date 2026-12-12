@@ -6,15 +6,19 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.learn.LearnFeedDao
+import com.example.data.learn.LearnFeedEntity
 
 @Database(
     entities = [
         TranslationEntity::class,
         CustomDictionaryEntity::class,
         ChatbotConversationEntity::class,
-        ChatbotMessageEntity::class
+        ChatbotMessageEntity::class,
+        ChannelPostEntity::class,
+        LearnFeedEntity::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +26,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun translationDao(): TranslationDao
     abstract fun customDictionaryDao(): CustomDictionaryDao
     abstract fun chatbotDao(): ChatbotDao
+    abstract fun channelDao(): ChannelDao
+    abstract fun learnFeedDao(): LearnFeedDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -93,6 +99,70 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS channel_posts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        channelLanguage TEXT NOT NULL,
+                        postType TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        caption TEXT NOT NULL,
+                        mediaSizeLabel TEXT NOT NULL,
+                        isMediaLoaded INTEGER NOT NULL DEFAULT 0,
+                        userReactionEmoji TEXT,
+                        isStarred INTEGER NOT NULL DEFAULT 0,
+                        dayKey TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_channel_posts_channelLanguage_createdAt ON channel_posts (channelLanguage, createdAt)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_channel_posts_channelLanguage_dayKey ON channel_posts (channelLanguage, dayKey)"
+                )
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS learn_feed_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        nativeLanguage TEXT NOT NULL,
+                        targetLanguage TEXT NOT NULL,
+                        languagePairKey TEXT NOT NULL,
+                        cefrLevel TEXT NOT NULL,
+                        editionDayKey TEXT NOT NULL,
+                        editionSlot TEXT NOT NULL,
+                        editionSlotKey TEXT NOT NULL,
+                        topicId TEXT NOT NULL,
+                        blueprintId TEXT NOT NULL,
+                        cardKind TEXT NOT NULL,
+                        orderInEdition INTEGER NOT NULL,
+                        payloadJson TEXT NOT NULL,
+                        isSaved INTEGER NOT NULL DEFAULT 0,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_learn_feed_items_languagePairKey_createdAt ON learn_feed_items (languagePairKey, createdAt)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_learn_feed_items_languagePairKey_editionSlotKey ON learn_feed_items (languagePairKey, editionSlotKey)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_learn_feed_items_isSaved_createdAt ON learn_feed_items (isSaved, createdAt)"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -108,7 +178,9 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_2_3,
                         MIGRATION_3_4,
                         MIGRATION_4_5,
-                        MIGRATION_5_6
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .build()
                 INSTANCE = instance
