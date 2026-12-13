@@ -82,10 +82,13 @@ class GoogleAuthManager(context: Context) {
     }
 
     private fun resolveWebClientId(): String? {
-        return try {
-            appContext.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
+        val resourceId = appContext.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            appContext.packageName
+        )
+        return if (resourceId == 0) null else {
+            appContext.getString(resourceId).takeIf { it.isNotBlank() }
         }
     }
 
