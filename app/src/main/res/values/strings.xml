@@ -275,4 +275,22 @@
     <string name="legal_terms_s4_body">A tradução básica com pacotes baixados funciona offline; recursos avançados de IA e sincronização dependem de conexão com a internet e podem passar por manutenção ou atualizações para preservar segurança e estabilidade.</string>
     <string name="legal_terms_s5_title">5. Propriedade e Encerramento</string>
     <string name="legal_terms_s5_body">© 2026 VozViva • Desenvolvido por Luiz Gustavo Santos. Você mantém a titularidade sobre suas traduções e textos, podendo exportar seus registros ou encerrar sua conta definitivamente a qualquer momento nas configurações do aplicativo.</string>
+    <string name="fullscreen_display_open_desc">Mostrar em tela cheia</string>
+    <string name="fullscreen_display_close_desc">Fechar tela cheia</string>
+    <string name="fullscreen_display_rotate_desc">Girar tela em 90 graus</string>
+    <string name="fullscreen_display_rotate_label">Girar</string>
+    <string name="fullscreen_display_marquee_desc">Ativar ou desativar letreiro horizontal</string>
+    <string name="fullscreen_display_marquee_label">Letreiro</string>
+    <string name="fullscreen_display_speak">Ouvir tradução</string>
+    <string name="fullscreen_display_stop">Parar áudio</string>
+    <string name="fullscreen_display_original_label">Original</string>
+    <string name="fullscreen_display_mic_start_desc">Iniciar microfone ao vivo</string>
+    <string name="fullscreen_display_mic_stop_desc">Pausar microfone ao vivo</string>
+    <string name="fullscreen_display_live_badge">Ao vivo</string>
+    <string name="fullscreen_display_live_listening_hint">Ouvindo ao vivo…</string>
+    <string name="fullscreen_display_live_idle_hint">Toque no microfone para traduzir ao vivo</string>
+    <string name="fullscreen_display_size_desc">Alternar tamanho da letra</string>
+    <string name="fullscreen_size_medium">M</string>
+    <string name="fullscreen_size_large">G</string>
+    <string name="fullscreen_size_max">MAX</string>
 </resources>

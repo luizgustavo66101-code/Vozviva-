@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -83,6 +84,7 @@ fun FloatingCaptionCard(
     onStopSpeaking: () -> Unit = {},
     onSaveTranslation: () -> Unit = {},
     onOpenHistory: () -> Unit,
+    onExpandFullScreen: (() -> Unit)? = null,
     onUserScrollInteractionChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -390,6 +392,24 @@ fun FloatingCaptionCard(
                                     },
                                     modifier = Modifier.size(20.dp)
                                 )
+                            }
+
+                            if (onExpandFullScreen != null) {
+                                IconButton(
+                                    onClick = onExpandFullScreen,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("expand_voice_translation_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.OpenInFull,
+                                        contentDescription = stringResource(R.string.fullscreen_display_open_desc),
+                                        tint = MaterialTheme.colorScheme.onSurface.copy(
+                                            alpha = if (hasTranslation) 0.72f else 0.55f
+                                        ),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }

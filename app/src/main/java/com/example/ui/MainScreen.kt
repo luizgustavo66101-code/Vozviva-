@@ -61,6 +61,11 @@ import com.example.ui.theme.AppleBlue
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
+private enum class FullScreenSource {
+    VOICE,
+    TEXT
+}
+
 @Composable
 fun MainScreen(
     viewModel: TranslationViewModel,
@@ -94,6 +99,7 @@ fun MainScreen(
     var showAiChatbotSheet by remember { mutableStateOf(false) }
     var showChannelScreen by remember { mutableStateOf(false) }
     var showCameraOverlay by remember { mutableStateOf(false) }
+    var activeFullScreenSource by remember { mutableStateOf<FullScreenSource?>(null) }
     var isOrbTouchActive by remember { mutableStateOf(false) }
     var isChatComposerExpanded by remember { mutableStateOf(false) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -680,6 +686,9 @@ fun MainScreen(
                                     onStopSpeaking = { viewModel.stopTtsSpeaking() },
                                     onSaveTranslation = { viewModel.saveCurrentVoiceTranslation() },
                                     onOpenHistory = { showHistorySheet = true },
+                                    onExpandFullScreen = {
+                                        activeFullScreenSource = FullScreenSource.VOICE
+                                    },
                                     onUserScrollInteractionChanged = { interacting -> viewModel.setCardUserInteracting(interacting) }
                                 )
                             }
@@ -879,6 +888,11 @@ fun MainScreen(
                                 onManualNaturalizeTranslation = {
                                     viewModel.naturalizeCurrentChatTranslationManually()
                                 },
+                                onExpandFullScreen = {
+                                    if (uiState.textTranslation.translatedText.isNotBlank()) {
+                                        activeFullScreenSource = FullScreenSource.TEXT
+                                    }
+                                },
                                 onOpenCamera = {
                                     cameraPermissionState.runWithPermission {
                                         showCameraOverlay = true
@@ -913,6 +927,66 @@ fun MainScreen(
                         showCameraOverlay = false
                     }
                 )
+            }
+
+            AnimatedVisibility(
+                visible = activeFullScreenSource != null,
+                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220)),
+                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(160))
+            ) {
+                activeFullScreenSource?.let { source ->
+                    val isVoiceSource = source == FullScreenSource.VOICE
+                    val liveOriginal = if (isVoiceSource) {
+                        uiState.originalText
+                    } else {
+                        uiState.textTranslation.sourceText.ifBlank { uiState.textTranslation.lastOriginalText }
+                    }
+                    val liveTranslated = if (isVoiceSource) {
+                        uiState.translatedText
+                    } else {
+                        uiState.textTranslation.translatedText
+                    }
+                    val liveTargetLanguage = if (isVoiceSource) {
+                        uiState.voiceTargetLanguage
+                    } else {
+                        uiState.textTranslation.targetLanguage
+                    }
+                    val isMicLive = isVoiceSource && (
+                        uiState.isContinuousLocked ||
+                            uiState.status == TranslationStatus.LISTENING ||
+                            uiState.status == TranslationStatus.TRANSLATING
+                        )
+                    FullScreenCaptionOverlay(
+                        data = FullScreenDisplayData(
+                            originalText = liveOriginal,
+                            translatedText = liveTranslated,
+                            targetLanguageCode = liveTargetLanguage
+                        ),
+                        isVoiceLiveSupported = isVoiceSource,
+                        isMicListening = isMicLive,
+                        isSpeakingTts = uiState.isTtsSpeaking,
+                        onToggleLiveMic = if (isVoiceSource) {
+                            {
+                                micPermissionState.runWithPermission {
+                                    viewModel.toggleContinuous()
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        onSpeakTranslation = {
+                            if (liveTranslated.isNotBlank()) {
+                                viewModel.speakTranslatedText(liveTranslated, liveTargetLanguage)
+                            }
+                        },
+                        onStopSpeaking = {
+                            viewModel.stopTtsSpeaking()
+                        },
+                        onDismiss = {
+                            activeFullScreenSource = null
+                        }
+                    )
+                }
             }
         }
         }

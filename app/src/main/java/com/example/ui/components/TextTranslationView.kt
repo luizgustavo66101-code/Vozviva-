@@ -177,6 +177,7 @@ fun TextTranslationView(
     isNetworkOnline: Boolean = true,
     onToggleNaturalizeTranslation: () -> Unit = {},
     onManualNaturalizeTranslation: () -> Unit = {},
+    onExpandFullScreen: (() -> Unit)? = null,
     onOpenCamera: () -> Unit = {},
     onOpenGallery: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -571,6 +572,27 @@ fun TextTranslationView(
                                         tint = if (isCopiedRecently) StatusGreen else Color.White.copy(alpha = 0.78f),
                                         modifier = Modifier.size(18.dp)
                                     )
+                                }
+
+                                if (onExpandFullScreen != null) {
+                                    IconButton(
+                                        onClick = {
+                                            textToolbar.hide()
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            onExpandFullScreen()
+                                        },
+                                        modifier = Modifier
+                                            .testTag("btn_expand_chat_translation")
+                                            .size(38.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.OpenInFull,
+                                            contentDescription = stringResource(R.string.fullscreen_display_open_desc),
+                                            tint = Color.White.copy(alpha = 0.78f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
