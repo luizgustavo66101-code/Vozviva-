@@ -24,38 +24,61 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Decode debug keystore
-        run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -di debug.keystore.base64 > debug.keystore
-          fi
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Prepare optional environment variables
+      - name: Accept Android SDK licenses and install SDK 36.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          { yes || true; } | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-36.1" "build-tools;36.0.0"
+
+      - name: Decode debug keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "debug.keystore.base64 not found"
+            exit 1
+          fi
+          base64 -di debug.keystore.base64 > debug.keystore
+          test -s debug.keystore
+
+      - name: Prepare environment file
+        shell: bash
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
-          : > .env
-          if [ -n "$GEMINI_API_KEY" ]; then
-            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" >> .env
+          set -euo pipefail
+          if [ -f .env.example ]; then
+            cp .env.example .env
+          else
+            : > .env
           fi
-          if [ -n "$YOUTUBE_API_KEY" ]; then
-            printf 'YOUTUBE_API_KEY=%s\n' "$YOUTUBE_API_KEY" >> .env
+          if [ -n "${GEMINI_API_KEY}" ]; then
+            sed -i '/^GEMINI_API_KEY=/d' .env
+            printf 'GEMINI_API_KEY=%s\n' "${GEMINI_API_KEY}" >> .env
+          fi
+          if [ -n "${YOUTUBE_API_KEY}" ]; then
+            sed -i '/^YOUTUBE_API_KEY=/d' .env
+            printf 'YOUTUBE_API_KEY=%s\n' "${YOUTUBE_API_KEY}" >> .env
           fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Accept Android SDK licenses
-        run: |
-          if [ -d "${ANDROID_HOME}/cmdline-tools" ]; then
-            yes | sdkmanager --licenses > /dev/null || true
-          fi
-
       - name: Build Debug APK
+        shell: bash
         run: |
+          set -euo pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --max-workers=2 \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -65,9 +88,11 @@ jobs:
           if-no-files-found: error
 
       - name: Publish Debug APK to GitHub Releases
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
           RELEASE_NOTES="APK gerado automaticamente pelo GitHub Actions (commit ${GITHUB_SHA::7})."
           if gh release view latest >/dev/null 2>&1; then
@@ -75,6 +100,7 @@ jobs:
             gh release edit latest --notes "$RELEASE_NOTES"
           else
             gh release create latest "$APK_PATH" \
+              --target "$GITHUB_SHA" \
               --title "VozViva Android APK" \
               --notes "$RELEASE_NOTES"
           fi
