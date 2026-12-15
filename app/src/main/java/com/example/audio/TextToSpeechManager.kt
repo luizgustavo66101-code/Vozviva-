@@ -227,9 +227,14 @@ class TextToSpeechManager(
     private var currentRate: Float = 1.0f
     private var currentPitch: Float = 1.0f
     private var currentGender: VoiceGender = VoiceGender.FEMALE
+    internal var lastSpokenRate: Float? = null
+        private set
+    internal var lastSpokenPitch: Float? = null
+        private set
 
     var onBeforeSpeak: (() -> Boolean)? = null
     var onPlaybackFinished: (() -> Unit)? = null
+    var onErrorOccurred: ((String) -> Unit)? = null
 
     init {
         try {
@@ -272,6 +277,7 @@ class TextToSpeechManager(
                     activeUtteranceId = null
                     _isSpeaking.value = false
                     onPlaybackFinished?.invoke()
+                    onErrorOccurred?.invoke("Não foi possível reproduzir o áudio no aparelho.")
                 }
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
@@ -279,6 +285,7 @@ class TextToSpeechManager(
                     activeUtteranceId = null
                     _isSpeaking.value = false
                     onPlaybackFinished?.invoke()
+                    onErrorOccurred?.invoke("Não foi possível reproduzir o áudio no aparelho (código $errorCode).")
                 }
 
                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
@@ -300,8 +307,12 @@ class TextToSpeechManager(
                 )
             }
         } else {
+            val hadPending = pendingSpeakRequest != null
             pendingSpeakRequest = null
             Log.w(TAG, "TTS initialization failed with status: $status")
+            if (hadPending) {
+                onErrorOccurred?.invoke("Motor de voz do aparelho indisponível.")
+            }
         }
     }
 
@@ -343,13 +354,24 @@ class TextToSpeechManager(
                 return
             }
             if (onBeforeSpeak?.invoke() == false) return
+            lastSpokenRate = rate
+            lastSpokenPitch = pitch
 
             val locale = resolveLocale(languageCode)
 
             try {
                 val chosenVoice = applyBestVoiceForGender(locale, gender)
                 if (chosenVoice == null) {
-                    tts?.language = locale
+                    val langResult = tts?.setLanguage(locale)
+                    if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                        langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                    ) {
+                        activeUtteranceId = null
+                        _isSpeaking.value = false
+                        onPlaybackFinished?.invoke()
+                        onErrorOccurred?.invoke("Pacote de voz para este idioma não está instalado no aparelho.")
+                        return
+                    }
                 }
 
                 val tuning = resolveEffectiveSpeechTuning(
@@ -369,12 +391,14 @@ class TextToSpeechManager(
                     activeUtteranceId = null
                     _isSpeaking.value = false
                     onPlaybackFinished?.invoke()
+                    onErrorOccurred?.invoke("Não foi possível reproduzir o áudio no aparelho.")
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error speaking text", e)
                 activeUtteranceId = null
                 _isSpeaking.value = false
                 onPlaybackFinished?.invoke()
+                onErrorOccurred?.invoke("Não foi possível reproduzir o áudio no aparelho.")
             }
         }
     }
@@ -441,6 +465,7 @@ class TextToSpeechManager(
                 onPlaybackFinished?.invoke()
                 onBeforeSpeak = null
                 onPlaybackFinished = null
+                onErrorOccurred = null
             }
         }
     }

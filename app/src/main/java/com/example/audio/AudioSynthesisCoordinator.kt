@@ -121,7 +121,7 @@ class AudioSynthesisCoordinator(
         // Explicit "Padrão do Sistema" persona always uses Android's configured default system voice.
         if (_ttsEngine.value == TtsEngine.SYSTEM_DEFAULT || targetGender == VoiceGender.SYSTEM_DEFAULT) {
             stopNeuralOnly()
-            systemTts.speak(text, languageCode, rate = 1.0f, pitch = 1.0f, gender = targetGender)
+            systemTts.speak(text, languageCode, rate = speechRate, pitch = speechPitch, gender = targetGender)
             return
         }
 
@@ -156,7 +156,7 @@ class AudioSynthesisCoordinator(
             if (!isNetworkAvailable()) {
                 val personaLabel = if (targetGender == VoiceGender.MALE) "Lucas" else "Helena"
                 onNotice?.invoke("Sem conexão — usando voz $personaLabel do aparelho.")
-                systemTts.speak(text, languageCode, rate = 1.0f, pitch = 1.0f, gender = targetGender)
+                systemTts.speak(text, languageCode, rate = speechRate, pitch = speechPitch, gender = targetGender)
                 return@launch
             }
 
@@ -176,7 +176,7 @@ class AudioSynthesisCoordinator(
                     )
                     _isNeuralSpeaking.value = false
                     onNotice?.invoke("Voz natural indisponível agora — usando voz do aparelho.")
-                    systemTts.speak(text, languageCode, rate = 1.0f, pitch = 1.0f, gender = targetGender)
+                    systemTts.speak(text, languageCode, rate = speechRate, pitch = speechPitch, gender = targetGender)
                     return@launch
                 }
 
@@ -225,7 +225,7 @@ class AudioSynthesisCoordinator(
                                 NaturalPcmTrackPlayer.playChunkStream(
                                     initialChunk = firstChunk,
                                     totalChunks = chunks.size,
-                                    speechRate = 1.0f,
+                                    speechRate = speechRate,
                                     onTrackLifecycle = { track -> activeNeuralTrack = track }
                                 ) { chunkIndex ->
                                     val nextAudio = prefetchJobs[chunkIndex - 1].await()
@@ -256,8 +256,8 @@ class AudioSynthesisCoordinator(
                         systemTts.speak(
                             remainingText,
                             languageCode,
-                            rate = 1.0f,
-                            pitch = 1.0f,
+                            rate = speechRate,
+                            pitch = speechPitch,
                             gender = targetGender
                         )
                     }
@@ -275,7 +275,7 @@ class AudioSynthesisCoordinator(
                     onNeuralAudioFinished()
                 }
                 onNotice?.invoke("Voz natural indisponível agora — usando voz do aparelho.")
-                systemTts.speak(text, languageCode, rate = 1.0f, pitch = 1.0f, gender = targetGender)
+                systemTts.speak(text, languageCode, rate = speechRate, pitch = speechPitch, gender = targetGender)
             }
         }
     }
@@ -320,7 +320,7 @@ class AudioSynthesisCoordinator(
             withContext(Dispatchers.IO) {
                 NaturalPcmTrackPlayer.play(
                     audio = audio,
-                    speechRate = 1.0f
+                    speechRate = speechRate
                 ) { track ->
                     activeNeuralTrack = track
                 }

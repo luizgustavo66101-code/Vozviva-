@@ -1,13 +1,17 @@
 package com.example.audio
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
@@ -15,6 +19,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+internal sealed interface RecognizerCandidate {
+    data class ExplicitService(val componentName: ComponentName) : RecognizerCandidate
+    data object OnDevice : RecognizerCandidate
+    data object SystemDefault : RecognizerCandidate
+}
 
 data class SpeechRecognizerBufferSnapshot(
     val isListening: Boolean = false,
@@ -37,9 +47,92 @@ class SpeechRecognizerManager(private val context: Context) {
         private const val SINGLE_SHOT_INACTIVITY_WATCHDOG_MS = 12000L
         private const val INACTIVITY_REFRESH_THROTTLE_MS = 500L
 
+        private val PREFERRED_RECOGNIZER_PACKAGES = mapOf(
+            "com.google.android.tts" to 0,
+            "com.google.android.as" to 1,
+            "com.google.android.googlequicksearchbox" to 2
+        )
+
+        internal fun rankRecognitionService(serviceInfo: ServiceInfo): Int {
+            val pkg = serviceInfo.packageName.orEmpty().lowercase()
+            val cls = serviceInfo.name.orEmpty().lowercase()
+            PREFERRED_RECOGNIZER_PACKAGES[pkg]?.let { return it }
+            if (pkg.startsWith("com.google.android.")) return 3
+            if (pkg.contains("openai") || pkg.contains("chatgpt") || cls.contains("voiceinteraction")) {
+                return 10
+            }
+            return 5
+        }
+
+        internal fun isServiceBindable(context: Context, serviceInfo: ServiceInfo?): Boolean {
+            if (serviceInfo == null || !serviceInfo.exported || !serviceInfo.enabled) return false
+            val requiredPermission = serviceInfo.permission
+            if (requiredPermission.isNullOrBlank()) return true
+            return try {
+                context.checkSelfPermission(requiredPermission) == PackageManager.PERMISSION_GRANTED
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        internal fun resolveBindableServiceComponents(context: Context): List<ComponentName> {
+            return try {
+                val queryIntent = Intent(RecognitionService.SERVICE_INTERFACE)
+                val resolved = context.packageManager.queryIntentServices(queryIntent, 0)
+                resolved.asSequence()
+                    .mapNotNull { it.serviceInfo }
+                    .filter { isServiceBindable(context, it) }
+                    .sortedWith(
+                        compareBy<ServiceInfo>(
+                            { rankRecognitionService(it) },
+                            { it.packageName.orEmpty() },
+                            { it.name.orEmpty() }
+                        )
+                    )
+                    .map { ComponentName(it.packageName, it.name) }
+                    .distinct()
+                    .toList()
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to query bindable RecognitionService providers", t)
+                emptyList()
+            }
+        }
+
+        internal fun resolveRecognizerCandidates(context: Context): List<RecognizerCandidate> {
+            val candidates = mutableListOf<RecognizerCandidate>()
+            val bindableComponents = resolveBindableServiceComponents(context)
+            bindableComponents.forEach { component ->
+                candidates.add(RecognizerCandidate.ExplicitService(component))
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val onDeviceAvailable = try {
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (onDeviceAvailable) {
+                    candidates.add(RecognizerCandidate.OnDevice)
+                }
+            }
+            if (bindableComponents.isEmpty()) {
+                val systemAvailable = try {
+                    SpeechRecognizer.isRecognitionAvailable(context)
+                } catch (_: Throwable) {
+                    false
+                }
+                if (systemAvailable) {
+                    candidates.add(RecognizerCandidate.SystemDefault)
+                }
+            }
+            return candidates
+        }
+
         fun isAvailable(context: Context): Boolean {
             return try {
-                SpeechRecognizer.isRecognitionAvailable(context)
+                if (resolveBindableServiceComponents(context).isNotEmpty()) return true
+                if (SpeechRecognizer.isRecognitionAvailable(context)) return true
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
             } catch (e: Exception) {
                 false
             }
@@ -66,6 +159,11 @@ class SpeechRecognizerManager(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+    private var activeCandidate: RecognizerCandidate? = null
+    private var candidateQueue: List<RecognizerCandidate> = emptyList()
+    private var candidateIndex: Int = 0
+    internal var recognizerFactoryOverride: ((RecognizerCandidate) -> SpeechRecognizer?)? = null
+    internal var candidatesProviderOverride: ((Context) -> List<RecognizerCandidate>)? = null
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -219,7 +317,20 @@ class SpeechRecognizerManager(private val context: Context) {
                     error == SpeechRecognizer.ERROR_SERVER ||
                     error == 11 // ERROR_SERVER_DISCONNECTED (API 31+)
 
-            if (isContinuousListening && isNormalSilence) {
+            val canAdvanceCandidateOnError = (
+                error == SpeechRecognizer.ERROR_CLIENT ||
+                    error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ||
+                    error == 12 || // ERROR_LANGUAGE_NOT_SUPPORTED (API 31+)
+                    error == 13    // ERROR_LANGUAGE_UNAVAILABLE (API 31+)
+                ) && candidateIndex + 1 < candidateQueue.size
+
+            if (canAdvanceCandidateOnError) {
+                candidateIndex++
+                consecutiveTransientErrors = 0
+                Log.w(TAG, "Recognizer candidate failed with error $error; switching to fallback candidate #$candidateIndex")
+                destroyRecognizer()
+                scheduleRestart(150L, expectedSessionId = sessionId)
+            } else if (isContinuousListening && isNormalSilence) {
                 consecutiveTransientErrors = 0
                 needsFreshRecognizer = false
                 scheduleRestart(140L, expectedSessionId = sessionId)
@@ -359,24 +470,52 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
-    private fun ensureRecognizerOnMainThread() {
-        if (speechRecognizer == null) {
-            try {
-                // Use standard createSpeechRecognizer which uses system services gracefully
-                // without forcing native model mlock allocation that fails in emulators/sandboxes
-                val created = SpeechRecognizer.createSpeechRecognizer(context)
-                speechRecognizer = created
-                created?.setRecognitionListener(createRecognitionListener(created))
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to create SpeechRecognizer", e)
-                speechRecognizer = null
+    private fun createRecognizerForCandidate(candidate: RecognizerCandidate): SpeechRecognizer? {
+        recognizerFactoryOverride?.let { override ->
+            return override(candidate)
+        }
+        return when (candidate) {
+            is RecognizerCandidate.ExplicitService -> {
+                SpeechRecognizer.createSpeechRecognizer(context, candidate.componentName)
             }
+            RecognizerCandidate.OnDevice -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                } else {
+                    null
+                }
+            }
+            RecognizerCandidate.SystemDefault -> {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+        }
+    }
+
+    private fun ensureRecognizerForCandidate(candidate: RecognizerCandidate): SpeechRecognizer? {
+        if (speechRecognizer != null && activeCandidate == candidate && !needsFreshRecognizer) {
+            return speechRecognizer
+        }
+        if (speechRecognizer != null) {
+            destroyRecognizer()
+        }
+        return try {
+            val created = createRecognizerForCandidate(candidate)
+            speechRecognizer = created
+            activeCandidate = if (created != null) candidate else null
+            created?.setRecognitionListener(createRecognitionListener(created))
+            created
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to create SpeechRecognizer for candidate $candidate", e)
+            speechRecognizer = null
+            activeCandidate = null
+            null
         }
     }
 
     private fun destroyRecognizer() {
         val toDestroy = speechRecognizer
         speechRecognizer = null
+        activeCandidate = null
         needsFreshRecognizer = false
         hasEndedSpeech = false
         try {
@@ -426,67 +565,99 @@ class SpeechRecognizerManager(private val context: Context) {
             consecutiveTransientErrors = 0
             hasEndedSpeech = false
             lastDetectedLanguageTag = null
+            candidateQueue = emptyList()
+            candidateIndex = 0
             cancelScheduledRestart()
             cancelWatchdogs()
             startListeningInternal(sessionId)
         }
     }
 
+    private fun buildRecognizerIntent(): Intent {
+        val languageTag = mapLanguageToTag(activeLanguageCode)
+        val useAndroid14AutoDetect = enableAutoLanguageDetection &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+            if (!useAndroid14AutoDetect) {
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, languageTag)
+            } else {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                val allowedList = (listOf(languageTag) + activeAllowedLanguageTags)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                if (allowedList.size >= 2) {
+                    putStringArrayListExtra(
+                        RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                        ArrayList(allowedList)
+                    )
+                }
+            }
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, true)
+            }
+        }
+    }
+
     private fun startListeningInternal(expectedSessionId: Long) {
         if (!shouldKeepListening || expectedSessionId != sessionId) return
 
-        if (!isAvailable(context)) {
+        val resolvedCandidates = candidatesProviderOverride?.invoke(context)
+            ?: resolveRecognizerCandidates(context)
+        if (candidateQueue.isEmpty()) {
+            candidateQueue = resolvedCandidates
+            candidateIndex = 0
+        }
+
+        if (candidateQueue.isEmpty() || candidateIndex >= candidateQueue.size) {
             shouldKeepListening = false
             _isListening.value = false
-            onErrorOccurred?.invoke("Reconhecimento de voz indisponível neste dispositivo")
+            onErrorOccurred?.invoke(
+                "Reconhecimento de voz indisponível neste dispositivo. Verifique se os Serviços de Fala do Google estão instalados."
+            )
             return
         }
 
-        try {
-            if (needsFreshRecognizer) {
-                destroyRecognizer()
-            }
-            ensureRecognizerOnMainThread()
-            val recognizer = speechRecognizer
+        if (needsFreshRecognizer) {
+            destroyRecognizer()
+        }
+
+        lastDetectedLanguageTag = null
+        val intent = buildRecognizerIntent()
+        var started = false
+        var lastFailure: Throwable? = null
+
+        while (candidateIndex < candidateQueue.size) {
+            val candidate = candidateQueue[candidateIndex]
+            val recognizer = ensureRecognizerForCandidate(candidate)
             if (recognizer == null) {
-                shouldKeepListening = false
-                _isListening.value = false
-                onErrorOccurred?.invoke("Não foi possível inicializar o serviço de voz")
-                return
+                candidateIndex++
+                continue
             }
-
-            lastDetectedLanguageTag = null
-            val languageTag = mapLanguageToTag(activeLanguageCode)
-            val useAndroid14AutoDetect = enableAutoLanguageDetection &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
-                if (!useAndroid14AutoDetect) {
-                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, languageTag)
-                } else {
-                    putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
-                    val allowedList = (listOf(languageTag) + activeAllowedLanguageTags)
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                    if (allowedList.size >= 2) {
-                        putStringArrayListExtra(
-                            RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
-                            ArrayList(allowedList)
-                        )
-                    }
-                }
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, true)
-                }
+            try {
+                hasEndedSpeech = false
+                recognizer.startListening(intent)
+                started = true
+                break
+            } catch (e: SecurityException) {
+                lastFailure = e
+                Log.w(TAG, "SecurityException binding recognizer candidate $candidate; trying fallback", e)
+                destroyRecognizer()
+                candidateIndex++
+            } catch (e: Exception) {
+                lastFailure = e
+                Log.w(TAG, "Failed starting recognizer candidate $candidate; trying fallback", e)
+                destroyRecognizer()
+                candidateIndex++
             }
+        }
 
-            hasEndedSpeech = false
-            recognizer.startListening(intent)
+        if (started) {
             _isListening.value = true
             _bufferSnapshot.update {
                 it.copy(
@@ -497,15 +668,20 @@ class SpeechRecognizerManager(private val context: Context) {
                 )
             }
             scheduleReadyWatchdog(expectedSessionId)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error in startListeningInternal", e)
+        } else {
+            Log.e(TAG, "All SpeechRecognizer candidates failed to start", lastFailure)
             shouldKeepListening = false
             _isListening.value = false
             _bufferSnapshot.update {
                 it.copy(isListening = false, lastRmsAmplitude = 0f, lastActivitySource = "ERROR")
             }
             destroyRecognizer()
-            onErrorOccurred?.invoke("Não foi possível iniciar o microfone: ${e.localizedMessage ?: "Erro desconhecido"}")
+            val friendlyMessage = if (lastFailure is SecurityException) {
+                "O serviço de voz padrão bloqueou o acesso ao microfone. Ative os Serviços de Fala do Google para usar o modo voz."
+            } else {
+                "Não foi possível iniciar o microfone neste aparelho. Tente novamente."
+            }
+            onErrorOccurred?.invoke(friendlyMessage)
         }
     }
 

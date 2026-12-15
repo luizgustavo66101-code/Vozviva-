@@ -828,6 +828,9 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 audioFocusHelper.abandonPlaybackFocus()
             }
         }
+        ttsManager.onErrorOccurred = { error ->
+            _uiState.update { it.copy(fallbackNotice = error) }
+        }
         player.onBeforePlayback = {
             audioCoordinator.stop()
             audioFocusHelper.requestPlaybackFocus()
