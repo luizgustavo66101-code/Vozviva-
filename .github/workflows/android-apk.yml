@@ -45,16 +45,29 @@ jobs:
           { yes || true; } | sdkmanager --licenses >/dev/null
           sdkmanager "platforms;android-36.1" "build-tools;36.0.0"
 
-      - name: Decode debug keystore
+      - name: Set up debug keystore
         shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          if [ ! -f debug.keystore.base64 ]; then
-            echo "debug.keystore.base64 not found"
-            exit 1
+          if [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | base64 --decode > debug.keystore
+          else
+            keytool -genkeypair \
+              -keystore debug.keystore \
+              -storetype JKS \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
-          base64 -di debug.keystore.base64 > debug.keystore
           test -s debug.keystore
+          keytool -list -keystore debug.keystore -storetype JKS \
+            -storepass android -alias androiddebugkey >/dev/null 2>&1
 
       - name: Prepare Google Services config
         shell: bash
@@ -117,6 +130,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish Debug APK to GitHub Releases
+        if: github.ref_name == 'main' || github.ref_name == 'master'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
