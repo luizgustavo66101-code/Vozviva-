@@ -155,12 +155,12 @@ class SystemLocaleAndAutoDetectTest {
         val firstVm = createViewModel()
         assertEquals("en-US", firstVm.uiState.value.voiceSourceLanguage)
         assertEquals("es-ES", firstVm.uiState.value.voiceTargetLanguage)
-        assertEquals("en-US", firstVm.uiState.value.textTranslation.sourceLanguage)
+        assertEquals(AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE, firstVm.uiState.value.textTranslation.sourceLanguage)
         assertEquals("es-ES", firstVm.uiState.value.textTranslation.targetLanguage)
 
         firstVm.selectVoiceSourceLanguage("fr-FR")
         firstVm.selectVoiceTargetLanguage("ja")
-        firstVm.selectSourceLanguage("auto")
+        firstVm.selectSourceLanguage("es-ES")
         firstVm.selectTargetLanguage("de-DE")
 
         awaitCondition {
@@ -168,7 +168,7 @@ class SystemLocaleAndAutoDetectTest {
                 val saved = LanguagePreferences(app).languageSettings.first()
                 saved.voiceSource == "fr-FR" &&
                     saved.voiceTarget == "ja" &&
-                    saved.textSource == "auto" &&
+                    saved.textSource == "es-ES" &&
                     saved.textTarget == "de-DE"
             }
         }
@@ -177,9 +177,39 @@ class SystemLocaleAndAutoDetectTest {
         awaitCondition {
             restartedVm.uiState.value.voiceSourceLanguage == "fr-FR" &&
                 restartedVm.uiState.value.voiceTargetLanguage == "ja" &&
-                restartedVm.uiState.value.textTranslation.sourceLanguage == "auto" &&
+                restartedVm.uiState.value.textTranslation.sourceLanguage == "es-ES" &&
                 restartedVm.uiState.value.textTranslation.targetLanguage == "de-DE"
         }
+    }
+
+    @Test
+    fun `text mode starts on auto detect toward English for pt-BR and avoids same-language translation`() {
+        Locale.setDefault(Locale.Builder().setLanguage("pt").setRegion("BR").build())
+        val vm = createViewModel()
+        vm.setMode(TranslationMode.TEXT)
+        assertEquals(AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE, vm.uiState.value.textTranslation.sourceLanguage)
+        assertEquals("en-US", vm.uiState.value.textTranslation.targetLanguage)
+
+        vm.languageDetectorOverride = { text, _ ->
+            when {
+                text.contains("Good morning") -> "en"
+                text.contains("Bom dia") -> "pt"
+                else -> null
+            }
+        }
+        vm.textTranslatorOverride = { _, src, dst -> Result.success("[$src->$dst]") }
+
+        vm.onSourceTextChanged("Good morning everyone", ChatInputOrigin.TYPED)
+        awaitCondition {
+            vm.uiState.value.textTranslation.translatedText == "[en-US->pt-BR]"
+        }
+        assertEquals(AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE, vm.uiState.value.textTranslation.sourceLanguage)
+        assertEquals("en-US", vm.uiState.value.textTranslation.detectedSourceLanguage)
+        assertEquals("pt-BR", vm.uiState.value.textTranslation.targetLanguage)
+
+        vm.onSourceTextChanged("", ChatInputOrigin.TYPED)
+        assertEquals(AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE, vm.uiState.value.textTranslation.sourceLanguage)
+        assertEquals(null, vm.uiState.value.textTranslation.detectedSourceLanguage)
     }
 
     @Test

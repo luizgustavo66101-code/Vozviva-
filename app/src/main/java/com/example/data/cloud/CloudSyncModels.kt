@@ -21,6 +21,11 @@ data class AccountSyncUiState(
     val accountActionNotice: String? = null
 )
 
+data class RemoteSyncSnapshot<T>(
+    val data: T,
+    val isFromCache: Boolean = false
+)
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfileDoc(
@@ -155,4 +160,84 @@ object SyncIdUtils {
         val bytes = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }.take(length)
     }
+}
+
+data class CloudAuthUser(
+    val uid: String,
+    val displayName: String?,
+    val email: String?
+)
+
+sealed interface CloudSignInResult {
+    data class Success(val user: CloudAuthUser) : CloudSignInResult
+    data object Cancelled : CloudSignInResult
+    data class Error(val message: String) : CloudSignInResult
+}
+
+interface CloudAuthGateway {
+    fun getCurrentCloudUser(): CloudAuthUser?
+    fun observeCloudAuthState(): kotlinx.coroutines.flow.Flow<CloudAuthUser?>
+    suspend fun attemptSilentCloudAutoSignIn(): CloudAuthUser?
+    suspend fun signInWithGoogleCloud(activityContext: android.content.Context): CloudSignInResult
+    suspend fun signOutCloud(beforeSignOutCleanup: suspend () -> Unit = {})
+    suspend fun deleteCurrentCloudAccount(
+        activityContext: android.content.Context?,
+        beforeAuthDelete: suspend (uid: String) -> Unit
+    ): AccountDeleteOutcome
+}
+
+interface CloudSyncStore {
+    suspend fun ensureUserProfile(uid: String, displayName: String?, email: String?): Result<Unit>
+    fun observeSavedTranslations(uid: String): kotlinx.coroutines.flow.Flow<RemoteSyncSnapshot<List<SavedTranslationDoc>>>
+    suspend fun upsertSavedTranslation(
+        uid: String,
+        docId: String,
+        originalText: String,
+        translatedText: String,
+        pronunciation: String?,
+        sourceLanguage: String,
+        targetLanguage: String,
+        detectedLanguage: String,
+        clientCreatedAtMs: Long
+    ): Result<Unit>
+    suspend fun deleteSavedTranslation(uid: String, docId: String): Result<Unit>
+    fun observeDictionaryPhrases(uid: String): kotlinx.coroutines.flow.Flow<RemoteSyncSnapshot<List<DictionaryPhraseDoc>>>
+    suspend fun upsertDictionaryPhrase(
+        uid: String,
+        docId: String,
+        originalText: String,
+        translatedText: String,
+        pronunciation: String,
+        sourceLanguage: String,
+        targetLanguage: String,
+        clientCreatedAtMs: Long
+    ): Result<Unit>
+    suspend fun deleteDictionaryPhrase(uid: String, docId: String): Result<Unit>
+    fun observeConversations(uid: String): kotlinx.coroutines.flow.Flow<RemoteSyncSnapshot<List<ChatbotConversationDoc>>>
+    suspend fun getMessagesOnce(uid: String, convSyncId: String): Result<List<ChatbotMessageDoc>>
+    suspend fun saveConversationMessageAtomic(
+        uid: String,
+        convSyncId: String,
+        title: String,
+        pinned: Boolean,
+        convCreatedAtMs: Long,
+        convUpdatedAtMs: Long,
+        messageId: String,
+        role: String,
+        text: String,
+        orderIndex: Long,
+        msgCreatedAtMs: Long
+    ): Result<Unit>
+    suspend fun updateConversationMeta(
+        uid: String,
+        convSyncId: String,
+        title: String,
+        pinned: Boolean,
+        clientUpdatedAtMs: Long
+    ): Result<Unit>
+    suspend fun deleteMessagesAfterOrder(uid: String, convSyncId: String, afterOrderIndex: Long): Result<Unit>
+    suspend fun deleteConversationAndMessages(uid: String, convSyncId: String): Result<Unit>
+    fun observePreferences(uid: String): kotlinx.coroutines.flow.Flow<RemoteSyncSnapshot<UserPreferencesDoc?>>
+    suspend fun upsertPreferences(uid: String, prefsDoc: UserPreferencesDoc): Result<Unit>
+    suspend fun deleteAllUserData(uid: String): Result<Unit>
 }

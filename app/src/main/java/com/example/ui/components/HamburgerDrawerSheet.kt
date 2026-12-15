@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
@@ -47,6 +48,7 @@ private object DrawerPalette {
     val IconContainerSurface = Color(0x14FFFFFF)
     val SpecularEdge = Color(0x38FFFFFF)
     val CyanAccent = Color(0xFF69DFFF)
+    val ErrorRed = Color(0xFFFF6961)
     val TextPrimary = Color(0xFFF5F6F8)
     val TextSecondary = Color(0xFFB4BAC5)
     val Hairline = Color.White.copy(alpha = 0.12f)
@@ -392,19 +394,20 @@ private fun DrawerAccountCard(
     accountSync: AccountSyncUiState,
     onClick: () -> Unit
 ) {
+    val hasSyncError = accountSync.isSignedIn && accountSync.syncErrorMessage != null
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (accountSync.isSignedIn) {
-            DrawerPalette.CyanAccent.copy(alpha = 0.10f)
-        } else {
-            DrawerPalette.GlassCardSurface
+        color = when {
+            hasSyncError -> DrawerPalette.ErrorRed.copy(alpha = 0.12f)
+            accountSync.isSignedIn -> DrawerPalette.CyanAccent.copy(alpha = 0.10f)
+            else -> DrawerPalette.GlassCardSurface
         },
         border = BorderStroke(
             width = 0.85.dp,
-            color = if (accountSync.isSignedIn) {
-                DrawerPalette.CyanAccent.copy(alpha = 0.32f)
-            } else {
-                Color.White.copy(alpha = 0.14f)
+            color = when {
+                hasSyncError -> DrawerPalette.ErrorRed.copy(alpha = 0.40f)
+                accountSync.isSignedIn -> DrawerPalette.CyanAccent.copy(alpha = 0.32f)
+                else -> Color.White.copy(alpha = 0.14f)
             }
         ),
         modifier = Modifier
@@ -426,25 +429,25 @@ private fun DrawerAccountCard(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(
-                        if (accountSync.isSignedIn) {
-                            DrawerPalette.CyanAccent.copy(alpha = 0.18f)
-                        } else {
-                            DrawerPalette.IconContainerSurface
+                        when {
+                            hasSyncError -> DrawerPalette.ErrorRed.copy(alpha = 0.20f)
+                            accountSync.isSignedIn -> DrawerPalette.CyanAccent.copy(alpha = 0.18f)
+                            else -> DrawerPalette.IconContainerSurface
                         }
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (accountSync.isSignedIn) {
-                        Icons.Outlined.CloudDone
-                    } else {
-                        Icons.Outlined.AccountCircle
+                    imageVector = when {
+                        hasSyncError -> Icons.Outlined.CloudOff
+                        accountSync.isSignedIn -> Icons.Outlined.CloudDone
+                        else -> Icons.Outlined.AccountCircle
                     },
                     contentDescription = null,
-                    tint = if (accountSync.isSignedIn) {
-                        DrawerPalette.CyanAccent
-                    } else {
-                        DrawerPalette.TextSecondary
+                    tint = when {
+                        hasSyncError -> DrawerPalette.ErrorRed
+                        accountSync.isSignedIn -> DrawerPalette.CyanAccent
+                        else -> DrawerPalette.TextSecondary
                     },
                     modifier = Modifier.size(19.dp)
                 )
@@ -469,16 +472,17 @@ private fun DrawerAccountCard(
                     text = if (accountSync.isSignedIn) {
                         when {
                             accountSync.isSyncing -> stringResource(R.string.account_drawer_syncing_badge)
+                            hasSyncError -> stringResource(R.string.account_sync_status_error)
                             !accountSync.email.isNullOrBlank() -> accountSync.email
                             else -> stringResource(R.string.account_drawer_synced_badge)
                         }
                     } else {
                         stringResource(R.string.account_drawer_sign_in_desc)
                     },
-                    color = if (accountSync.isSignedIn && accountSync.isSyncing) {
-                        DrawerPalette.CyanAccent
-                    } else {
-                        DrawerPalette.TextSecondary
+                    color = when {
+                        accountSync.isSignedIn && accountSync.isSyncing -> DrawerPalette.CyanAccent
+                        hasSyncError -> DrawerPalette.ErrorRed
+                        else -> DrawerPalette.TextSecondary
                     },
                     fontSize = 11.5.sp,
                     maxLines = 1,

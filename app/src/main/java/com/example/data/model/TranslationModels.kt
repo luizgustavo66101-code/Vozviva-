@@ -207,7 +207,7 @@ data class TextTranslationState(
     val sourceText: String = "",
     val lastOriginalText: String = "",
     val translatedText: String = "",
-    val sourceLanguage: String = "pt-BR",
+    val sourceLanguage: String = AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE,
     val targetLanguage: String = "en-US",
     val detectedSourceLanguage: String? = null,
     val isDownloadingModel: Boolean = false,

@@ -284,6 +284,7 @@ class BilateralLanguageDetectionTest {
     fun `text mode detects foreign and Portuguese input and respects manual override for current text`() {
         val capturedCalls = mutableListOf<Triple<String, String, String>>()
         viewModel.setMode(TranslationMode.TEXT)
+        viewModel.selectSourceLanguage("pt-BR")
         viewModel.languageDetectorOverride = { text, _ ->
             when {
                 text.contains("Guten Morgen") -> "de"

@@ -26,6 +26,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -41,7 +42,7 @@ sealed interface AccountDeleteOutcome {
     data class Error(val message: String) : AccountDeleteOutcome
 }
 
-class GoogleAuthManager(context: Context) {
+class GoogleAuthManager(context: Context) : CloudAuthGateway {
 
     private val appContext: Context = context.applicationContext ?: context
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -286,4 +287,30 @@ class GoogleAuthManager(context: Context) {
             )
         }
     }
+
+    private fun FirebaseUser.toCloudAuthUser(): CloudAuthUser =
+        CloudAuthUser(uid = uid, displayName = displayName, email = email)
+
+    override fun getCurrentCloudUser(): CloudAuthUser? = getCurrentUser()?.toCloudAuthUser()
+
+    override fun observeCloudAuthState(): Flow<CloudAuthUser?> =
+        observeAuthState().map { it?.toCloudAuthUser() }
+
+    override suspend fun attemptSilentCloudAutoSignIn(): CloudAuthUser? =
+        attemptSilentAutoSignIn()?.toCloudAuthUser()
+
+    override suspend fun signInWithGoogleCloud(activityContext: Context): CloudSignInResult =
+        when (val outcome = signInWithGoogle(activityContext)) {
+            is GoogleSignInOutcome.Success -> CloudSignInResult.Success(outcome.user.toCloudAuthUser())
+            GoogleSignInOutcome.Cancelled -> CloudSignInResult.Cancelled
+            is GoogleSignInOutcome.Error -> CloudSignInResult.Error(outcome.message)
+        }
+
+    override suspend fun signOutCloud(beforeSignOutCleanup: suspend () -> Unit) =
+        signOut(beforeSignOutCleanup)
+
+    override suspend fun deleteCurrentCloudAccount(
+        activityContext: Context?,
+        beforeAuthDelete: suspend (uid: String) -> Unit
+    ): AccountDeleteOutcome = deleteCurrentAccount(activityContext, beforeAuthDelete)
 }

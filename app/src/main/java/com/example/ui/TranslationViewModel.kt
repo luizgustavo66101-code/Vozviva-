@@ -373,7 +373,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             lastDetectedForeignTextLanguage = initialLanguagePair.partnerLanguage,
             preferredPortugueseTextLanguage = initialLanguagePair.anchorLanguage,
             textTranslation = TextTranslationState(
-                sourceLanguage = initialLanguagePair.sourceLanguage,
+                sourceLanguage = AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE,
                 targetLanguage = initialLanguagePair.targetLanguage
             ),
             hasValidApiKey = apiKeyManager.hasValidApiKey(),
@@ -4291,6 +4291,11 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                         sourceText = newText,
                         translatedText = "",
                         lastOriginalText = "",
+                        detectedSourceLanguage = if (BilateralLanguageResolver.isAutoDetect(it.textTranslation.sourceLanguage)) {
+                            null
+                        } else {
+                            it.textTranslation.detectedSourceLanguage
+                        },
                         isTranslating = false,
                         isNaturalizing = false,
                         isProcessingImage = false,

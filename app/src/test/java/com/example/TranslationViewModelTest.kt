@@ -148,13 +148,21 @@ class TranslationViewModelTest {
 
     @Test
     fun `swapTextLanguages swaps source and target language`() {
-        assertEquals("pt-BR", viewModel.uiState.value.textTranslation.sourceLanguage)
+        assertEquals(
+            com.example.data.model.AvailableLanguages.AUTO_DETECT_LANGUAGE_CODE,
+            viewModel.uiState.value.textTranslation.sourceLanguage
+        )
         assertEquals("en-US", viewModel.uiState.value.textTranslation.targetLanguage)
 
         viewModel.swapTextLanguages()
 
         assertEquals("en-US", viewModel.uiState.value.textTranslation.sourceLanguage)
         assertEquals("pt-BR", viewModel.uiState.value.textTranslation.targetLanguage)
+
+        viewModel.swapTextLanguages()
+
+        assertEquals("pt-BR", viewModel.uiState.value.textTranslation.sourceLanguage)
+        assertEquals("en-US", viewModel.uiState.value.textTranslation.targetLanguage)
     }
 
     @Test

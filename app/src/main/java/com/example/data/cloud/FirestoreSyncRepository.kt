@@ -11,6 +11,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -29,7 +30,7 @@ class FirestoreSyncRepository(
             null
         }
     }
-) {
+) : CloudSyncStore {
     constructor(db: FirebaseFirestore, auth: FirebaseAuth = Firebase.auth) : this(
         firestoreProvider = { db },
         authProvider = { auth }
@@ -106,7 +107,7 @@ class FirestoreSyncRepository(
 
     // --- User Profile ---
 
-    suspend fun ensureUserProfile(
+    override suspend fun ensureUserProfile(
         uid: String,
         displayName: String?,
         email: String?
@@ -128,6 +129,11 @@ class FirestoreSyncRepository(
                 ).filterValues { it != null } as Map<String, Any>
                 docRef.set(createPayload).await()
             } else {
+                val existingName = snapshot.getString("displayName")?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+                val existingEmail = snapshot.getString("email")?.trim()?.take(254)?.takeIf { it.isNotEmpty() }
+                if (existingName == cleanName && existingEmail == cleanEmail) {
+                    return Result.success(Unit)
+                }
                 val updatePayload = mutableMapOf<String, Any?>(
                     "displayName" to cleanName,
                     "email" to cleanEmail,
@@ -146,22 +152,25 @@ class FirestoreSyncRepository(
 
     // --- Saved Translations ---
 
-    fun observeSavedTranslations(uid: String): Flow<List<SavedTranslationDoc>> {
+    override fun observeSavedTranslations(uid: String): Flow<RemoteSyncSnapshot<List<SavedTranslationDoc>>> {
         val path = "$COL_USERS/$uid/$COL_SAVED_TRANSLATIONS"
         return unwrapSnapshotStreamErrors(uid, path) { db ->
             db.collection(COL_USERS).document(uid)
                 .collection(COL_SAVED_TRANSLATIONS)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(
-                        SavedTranslationDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    RemoteSyncSnapshot(
+                        data = snap.toObjects(
+                            SavedTranslationDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ),
+                        isFromCache = snap.metadata.isFromCache
                     )
                 }
         }
     }
 
-    suspend fun upsertSavedTranslation(
+    override suspend fun upsertSavedTranslation(
         uid: String,
         docId: String,
         originalText: String,
@@ -225,7 +234,7 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun deleteSavedTranslation(uid: String, docId: String): Result<Unit> {
+    override suspend fun deleteSavedTranslation(uid: String, docId: String): Result<Unit> {
         val cleanDocId = SyncIdUtils.sanitizeDocumentId(docId, "tr")
         val path = "$COL_USERS/$uid/$COL_SAVED_TRANSLATIONS/$cleanDocId"
         return try {
@@ -245,22 +254,25 @@ class FirestoreSyncRepository(
 
     // --- Custom Dictionary Phrases ---
 
-    fun observeDictionaryPhrases(uid: String): Flow<List<DictionaryPhraseDoc>> {
+    override fun observeDictionaryPhrases(uid: String): Flow<RemoteSyncSnapshot<List<DictionaryPhraseDoc>>> {
         val path = "$COL_USERS/$uid/$COL_DICTIONARY_PHRASES"
         return unwrapSnapshotStreamErrors(uid, path) { db ->
             db.collection(COL_USERS).document(uid)
                 .collection(COL_DICTIONARY_PHRASES)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(
-                        DictionaryPhraseDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    RemoteSyncSnapshot(
+                        data = snap.toObjects(
+                            DictionaryPhraseDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ),
+                        isFromCache = snap.metadata.isFromCache
                     )
                 }
         }
     }
 
-    suspend fun upsertDictionaryPhrase(
+    override suspend fun upsertDictionaryPhrase(
         uid: String,
         docId: String,
         originalText: String,
@@ -316,7 +328,7 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun deleteDictionaryPhrase(uid: String, docId: String): Result<Unit> {
+    override suspend fun deleteDictionaryPhrase(uid: String, docId: String): Result<Unit> {
         val cleanDocId = SyncIdUtils.sanitizeDocumentId(docId, "dict")
         val path = "$COL_USERS/$uid/$COL_DICTIONARY_PHRASES/$cleanDocId"
         return try {
@@ -336,22 +348,25 @@ class FirestoreSyncRepository(
 
     // --- Ana Chatbot Conversations & Messages ---
 
-    fun observeConversations(uid: String): Flow<List<ChatbotConversationDoc>> {
+    override fun observeConversations(uid: String): Flow<RemoteSyncSnapshot<List<ChatbotConversationDoc>>> {
         val path = "$COL_USERS/$uid/$COL_CHATBOT_CONVERSATIONS"
         return unwrapSnapshotStreamErrors(uid, path) { db ->
             db.collection(COL_USERS).document(uid)
                 .collection(COL_CHATBOT_CONVERSATIONS)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(
-                        ChatbotConversationDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    RemoteSyncSnapshot(
+                        data = snap.toObjects(
+                            ChatbotConversationDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ),
+                        isFromCache = snap.metadata.isFromCache
                     )
                 }
         }
     }
 
-    suspend fun getMessagesOnce(uid: String, convSyncId: String): Result<List<ChatbotMessageDoc>> {
+    override suspend fun getMessagesOnce(uid: String, convSyncId: String): Result<List<ChatbotMessageDoc>> {
         val cleanConvId = SyncIdUtils.sanitizeDocumentId(convSyncId, "conv")
         val path = "$COL_USERS/$uid/$COL_CHATBOT_CONVERSATIONS/$cleanConvId/$COL_CHATBOT_MESSAGES"
         return try {
@@ -375,7 +390,7 @@ class FirestoreSyncRepository(
         }
     }
 
-    fun observeMessages(uid: String, convSyncId: String): Flow<List<ChatbotMessageDoc>> {
+    fun observeMessages(uid: String, convSyncId: String): Flow<RemoteSyncSnapshot<List<ChatbotMessageDoc>>> {
         val cleanConvId = SyncIdUtils.sanitizeDocumentId(convSyncId, "conv")
         val path = "$COL_USERS/$uid/$COL_CHATBOT_CONVERSATIONS/$cleanConvId/$COL_CHATBOT_MESSAGES"
         return unwrapSnapshotStreamErrors(uid, path) { db ->
@@ -383,17 +398,20 @@ class FirestoreSyncRepository(
                 .collection(COL_CHATBOT_CONVERSATIONS).document(cleanConvId)
                 .collection(COL_CHATBOT_MESSAGES)
                 .orderBy("orderIndex")
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    snap.toObjects(
-                        ChatbotMessageDoc::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    RemoteSyncSnapshot(
+                        data = snap.toObjects(
+                            ChatbotMessageDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ),
+                        isFromCache = snap.metadata.isFromCache
                     )
                 }
         }
     }
 
-    suspend fun saveConversationMessageAtomic(
+    override suspend fun saveConversationMessageAtomic(
         uid: String,
         convSyncId: String,
         title: String,
@@ -481,7 +499,7 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun updateConversationMeta(
+    override suspend fun updateConversationMeta(
         uid: String,
         convSyncId: String,
         title: String,
@@ -515,7 +533,7 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun deleteMessagesAfterOrder(
+    override suspend fun deleteMessagesAfterOrder(
         uid: String,
         convSyncId: String,
         afterOrderIndex: Long
@@ -542,7 +560,7 @@ class FirestoreSyncRepository(
         }
     }
 
-    suspend fun deleteConversationAndMessages(uid: String, convSyncId: String): Result<Unit> {
+    override suspend fun deleteConversationAndMessages(uid: String, convSyncId: String): Result<Unit> {
         val cleanConvId = SyncIdUtils.sanitizeDocumentId(convSyncId, "conv")
         val path = "$COL_USERS/$uid/$COL_CHATBOT_CONVERSATIONS/$cleanConvId"
         return try {
@@ -568,23 +586,27 @@ class FirestoreSyncRepository(
 
     // --- User Preferences ---
 
-    fun observePreferences(uid: String): Flow<UserPreferencesDoc?> {
+    override fun observePreferences(uid: String): Flow<RemoteSyncSnapshot<UserPreferencesDoc?>> {
         val path = "$COL_USERS/$uid/$COL_PREFERENCES/$DOC_APP_PREFERENCES"
         return unwrapSnapshotStreamErrors(uid, path) { db ->
             db.collection(COL_USERS).document(uid)
                 .collection(COL_PREFERENCES).document(DOC_APP_PREFERENCES)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
-                    if (!snap.exists()) null
+                    val doc = if (!snap.exists()) null
                     else snap.toObject(
                         UserPreferencesDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    RemoteSyncSnapshot(
+                        data = doc,
+                        isFromCache = snap.metadata.isFromCache
                     )
                 }
         }
     }
 
-    suspend fun upsertPreferences(
+    override suspend fun upsertPreferences(
         uid: String,
         prefsDoc: UserPreferencesDoc
     ): Result<Unit> {
@@ -632,7 +654,7 @@ class FirestoreSyncRepository(
 
     // --- Full Account Data Deletion (Google Play / LGPD) ---
 
-    suspend fun deleteAllUserData(uid: String): Result<Unit> {
+    override suspend fun deleteAllUserData(uid: String): Result<Unit> {
         val rootPath = "$COL_USERS/$uid"
         return try {
             requireActiveUid(uid)

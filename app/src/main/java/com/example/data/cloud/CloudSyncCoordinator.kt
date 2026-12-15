@@ -9,7 +9,6 @@ import com.example.data.local.CustomDictionaryEntity
 import com.example.data.local.CustomDictionaryRepository
 import com.example.data.local.TranslationHistoryRepository
 import com.example.data.model.TranslationItem
-import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,23 +16,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
-class CloudSyncCoordinator(
+class CloudSyncCoordinator internal constructor(
     context: Context,
     private val scope: CoroutineScope,
-    private val authManager: GoogleAuthManager,
-    private val firestoreRepo: FirestoreSyncRepository,
+    private val authGateway: CloudAuthGateway,
+    private val firestoreRepo: CloudSyncStore,
     private val historyRepository: TranslationHistoryRepository,
     private val customDictionaryRepository: CustomDictionaryRepository,
     private val chatbotHistoryRepository: ChatbotHistoryRepository,
@@ -42,6 +41,32 @@ class CloudSyncCoordinator(
     private val onConversationUpdatedFromCloud: suspend (localConversationId: Long) -> Unit,
     private val isNetworkAvailable: () -> Boolean
 ) {
+    constructor(
+        context: Context,
+        scope: CoroutineScope,
+        authManager: GoogleAuthManager,
+        firestoreRepo: FirestoreSyncRepository,
+        historyRepository: TranslationHistoryRepository,
+        customDictionaryRepository: CustomDictionaryRepository,
+        chatbotHistoryRepository: ChatbotHistoryRepository,
+        readLocalPreferences: () -> UserPreferencesDoc,
+        applyRemotePreferences: suspend (UserPreferencesDoc) -> Unit,
+        onConversationUpdatedFromCloud: suspend (localConversationId: Long) -> Unit,
+        isNetworkAvailable: () -> Boolean
+    ) : this(
+        context = context,
+        scope = scope,
+        authGateway = authManager,
+        firestoreRepo = firestoreRepo,
+        historyRepository = historyRepository,
+        customDictionaryRepository = customDictionaryRepository,
+        chatbotHistoryRepository = chatbotHistoryRepository,
+        readLocalPreferences = readLocalPreferences,
+        applyRemotePreferences = applyRemotePreferences,
+        onConversationUpdatedFromCloud = onConversationUpdatedFromCloud,
+        isNetworkAvailable = isNetworkAvailable
+    )
+
     private val appContext: Context = context.applicationContext ?: context
     private val syncPrefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -57,6 +82,14 @@ class CloudSyncCoordinator(
     private var syncSessionJob: Job? = null
     private var prefsDebounceJob: Job? = null
     private val mergeMutex = Mutex()
+    private val prefsWriteMutex = Mutex()
+    private var lastPrefsWriteElapsedMs: Long = 0L
+
+    private val savedDocWriteMutexes = ConcurrentHashMap<String, Mutex>()
+    private val lastSavedDocWriteElapsedMs = ConcurrentHashMap<String, Long>()
+
+    private val channelErrors = ConcurrentHashMap<String, String>()
+    private val activeInitialSyncChannels = ConcurrentHashMap.newKeySet<String>()
 
     private val knownRemoteSavedIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingSavedUploads = ConcurrentHashMap.newKeySet<String>()
@@ -82,12 +115,20 @@ class CloudSyncCoordinator(
         private const val KEY_CONFIRMED_CONV_PREFIX = "confirmed_conv_"
         private const val KEY_LOCAL_PREFS_UPDATED_AT = "local_prefs_updated_at"
         private const val KEY_LAST_SYNCED_PREFIX = "last_synced_at_"
-        private const val PREFS_DEBOUNCE_MS = 300L
+        private const val PREFS_DEBOUNCE_MS = 1250L
+        private const val MIN_PREFS_WRITE_INTERVAL_MS = 1250L
+        private const val MIN_SAVED_WRITE_INTERVAL_MS = 1200L
+
+        private const val CH_PROFILE = "profile"
+        private const val CH_SAVED = "saved"
+        private const val CH_DICTIONARY = "dictionary"
+        private const val CH_CONVERSATIONS = "conversations"
+        private const val CH_PREFERENCES = "preferences"
     }
 
     fun start() {
         scope.launch {
-            authManager.observeAuthState()
+            authGateway.observeCloudAuthState()
                 .catch { error ->
                     if (error is CancellationException) throw error
                     Log.w(TAG, "Auth state observation terminated", error)
@@ -106,7 +147,7 @@ class CloudSyncCoordinator(
         if (activeUid != null) return
         scope.launch(Dispatchers.IO) {
             try {
-                authManager.attemptSilentAutoSignIn()
+                authGateway.attemptSilentCloudAutoSignIn()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -125,8 +166,8 @@ class CloudSyncCoordinator(
             )
         }
         scope.launch {
-            when (val outcome = authManager.signInWithGoogle(activityContext)) {
-                is GoogleSignInOutcome.Success -> {
+            when (val outcome = authGateway.signInWithGoogleCloud(activityContext)) {
+                is CloudSignInResult.Success -> {
                     val user = outcome.user
                     _accountState.update {
                         it.copy(
@@ -143,7 +184,7 @@ class CloudSyncCoordinator(
                     }
                 }
 
-                GoogleSignInOutcome.Cancelled -> {
+                CloudSignInResult.Cancelled -> {
                     _accountState.update {
                         it.copy(
                             isAuthBusy = false,
@@ -152,7 +193,7 @@ class CloudSyncCoordinator(
                     }
                 }
 
-                is GoogleSignInOutcome.Error -> {
+                is CloudSignInResult.Error -> {
                     _accountState.update {
                         it.copy(
                             isAuthBusy = false,
@@ -175,7 +216,7 @@ class CloudSyncCoordinator(
             )
         }
         scope.launch {
-            authManager.signOut {
+            authGateway.signOutCloud {
                 stopSyncSessionAndWait()
                 if (uidToClear != null) {
                     clearConfirmedSetsForUser(uidToClear)
@@ -188,7 +229,7 @@ class CloudSyncCoordinator(
     suspend fun signOutBlockingBeforeLocalClear() {
         val uidToClear = activeUid
         withContext(NonCancellable) {
-            authManager.signOut {
+            authGateway.signOutCloud {
                 stopSyncSessionAndWait()
                 if (uidToClear != null) {
                     clearConfirmedSetsForUser(uidToClear)
@@ -199,13 +240,14 @@ class CloudSyncCoordinator(
     }
 
     fun syncNow() {
-        val user = authManager.getCurrentUser() ?: return
+        val user = authGateway.getCurrentCloudUser() ?: return
         scope.launch {
             startSyncSessionForUser(user, forceRestart = true)
         }
     }
 
     fun dismissErrors() {
+        channelErrors.clear()
         _accountState.update {
             it.copy(
                 authErrorMessage = null,
@@ -240,7 +282,7 @@ class CloudSyncCoordinator(
         }
 
         scope.launch {
-            val outcome = authManager.deleteCurrentAccount(activityContext) { uid ->
+            val outcome = authGateway.deleteCurrentCloudAccount(activityContext) { uid ->
                 stopSyncSessionAndWait()
                 firestoreRepo.deleteAllUserData(uid).getOrThrow()
                 clearConfirmedSetsForUser(uid)
@@ -262,7 +304,7 @@ class CloudSyncCoordinator(
 
                 AccountDeleteOutcome.Cancelled -> {
                     _accountState.update { it.copy(isAuthBusy = false) }
-                    authManager.getCurrentUser()?.let { user ->
+                    authGateway.getCurrentCloudUser()?.let { user ->
                         if (syncSessionJob?.isActive != true) {
                             startSyncSessionForUser(user, forceRestart = true)
                         }
@@ -276,7 +318,7 @@ class CloudSyncCoordinator(
                             authErrorMessage = outcome.message
                         )
                     }
-                    authManager.getCurrentUser()?.let { user ->
+                    authGateway.getCurrentCloudUser()?.let { user ->
                         if (syncSessionJob?.isActive != true) {
                             startSyncSessionForUser(user, forceRestart = true)
                         }
@@ -305,7 +347,7 @@ class CloudSyncCoordinator(
         }
     }
 
-    private suspend fun handleSignedInState(user: FirebaseUser) {
+    private suspend fun handleSignedInState(user: CloudAuthUser) {
         if (activeUid == user.uid && syncSessionJob?.isActive == true) {
             _accountState.update {
                 it.copy(
@@ -322,14 +364,17 @@ class CloudSyncCoordinator(
         startSyncSessionForUser(user, forceRestart = true)
     }
 
-    private suspend fun startSyncSessionForUser(user: FirebaseUser, forceRestart: Boolean) {
+    private suspend fun startSyncSessionForUser(user: CloudAuthUser, forceRestart: Boolean) {
         if (forceRestart) {
             stopSyncSessionAndWait()
             clearInMemoryTracking()
         }
         activeUid = user.uid
-        val lastSavedSync = syncPrefs.getLong("$KEY_LAST_SYNCED_PREFIX${user.uid}", 0L)
-            .takeIf { it > 0L }
+        activeInitialSyncChannels.clear()
+        activeInitialSyncChannels.addAll(
+            listOf(CH_SAVED, CH_DICTIONARY, CH_CONVERSATIONS, CH_PREFERENCES)
+        )
+        val lastSavedSync = getLastSyncedAtMs(user.uid).takeIf { it > 0L }
         _accountState.update {
             it.copy(
                 isSignedIn = true,
@@ -347,11 +392,19 @@ class CloudSyncCoordinator(
         val uid = user.uid
         val sessionJob = scope.launch(Dispatchers.IO) {
             supervisorScope {
-                firestoreRepo.ensureUserProfile(uid, user.displayName, user.email)
-                    .onFailure { err ->
-                        Log.w(TAG, "ensureUserProfile failed", err)
-                        markSyncError(err)
-                    }
+                launch {
+                    firestoreRepo.ensureUserProfile(uid, user.displayName, user.email)
+                        .onSuccess {
+                            if (activeUid == uid) {
+                                channelErrors.remove(CH_PROFILE)
+                                refreshAccountSyncFlags(uid)
+                            }
+                        }
+                        .onFailure { err ->
+                            Log.w(TAG, "ensureUserProfile failed", err)
+                            markChannelError(uid, CH_PROFILE, err, finishedInitialSync = false)
+                        }
+                }
 
                 launch { observeAndSyncSavedTranslations(uid) }
                 launch { observeAndSyncDictionary(uid) }
@@ -376,9 +429,14 @@ class CloudSyncCoordinator(
     }
 
     private fun clearInMemoryTracking() {
+        channelErrors.clear()
+        activeInitialSyncChannels.clear()
         knownRemoteSavedIds.clear()
         pendingSavedUploads.clear()
         pendingSavedDeletes.clear()
+        savedDocWriteMutexes.clear()
+        lastSavedDocWriteElapsedMs.clear()
+        lastPrefsWriteElapsedMs = 0L
         knownRemoteDictIds.clear()
         pendingDictUploads.clear()
         pendingDictDeletes.clear()
@@ -397,27 +455,77 @@ class CloudSyncCoordinator(
             .catch { err ->
                 if (err is CancellationException) throw err
                 Log.w(TAG, "Saved translations listener stopped", err)
-                markSyncError(err)
+                markChannelError(uid, CH_SAVED, err, finishedInitialSync = true)
             }
-            .collect { remoteDocs ->
+            .collect { snapshot ->
                 if (activeUid != uid) return@collect
+                if (snapshot.isFromCache) {
+                    if (snapshot.data.isNotEmpty()) {
+                        mergeMutex.withLock {
+                            if (activeUid != uid) return@withLock
+                            pullSavedTranslationsOnly(snapshot.data)
+                        }
+                    }
+                    if (!isNetworkAvailable()) {
+                        finishChannelWithoutClearingErrors(uid, CH_SAVED)
+                    }
+                    return@collect
+                }
+
+                var hadWriteFailures = false
                 mergeMutex.withLock {
                     if (activeUid != uid) return@withLock
-                    reconcileSavedTranslations(uid, remoteDocs, isFirstSnapshot = !initialEmissionHandled)
+                    hadWriteFailures = reconcileSavedTranslations(
+                        uid = uid,
+                        remoteDocs = snapshot.data,
+                        isFirstSnapshot = !initialEmissionHandled
+                    )
                     initialEmissionHandled = true
                 }
-                markSyncSuccess(uid)
+                if (hadWriteFailures) {
+                    finishChannelWithoutClearingErrors(uid, CH_SAVED)
+                } else {
+                    markChannelSuccess(uid, CH_SAVED)
+                }
             }
+    }
+
+    private suspend fun pullSavedTranslationsOnly(remoteDocs: List<SavedTranslationDoc>) {
+        val localByDocId = historyRepository.getSavedTranslationsOnce().associateBy { itemDocId(it) }
+        for (remote in remoteDocs) {
+            val docId = remote.id
+            if (pendingSavedDeletes.contains(docId)) continue
+            val local = localByDocId[docId]
+            val remoteTs = remote.clientCreatedAtMs.takeIf { it > 0L }
+                ?: remote.createdAt?.toDate()?.time
+                ?: System.currentTimeMillis()
+            if (local == null ||
+                (local.pronunciation.isNullOrBlank() && !remote.pronunciation.isNullOrBlank()) ||
+                (local.detectedLanguage == "Detectado" && remote.detectedLanguage.isNotBlank())
+            ) {
+                historyRepository.upsertSavedFromCloud(
+                    originalText = remote.originalText,
+                    translatedText = remote.translatedText,
+                    pronunciation = remote.pronunciation,
+                    sourceLanguage = remote.sourceLanguage,
+                    targetLanguage = remote.targetLanguage,
+                    detectedLanguage = remote.detectedLanguage,
+                    timestampMs = remoteTs,
+                    matchesDocId = { itemDocId(it) == docId }
+                )
+            }
+        }
     }
 
     private suspend fun reconcileSavedTranslations(
         uid: String,
         remoteDocs: List<SavedTranslationDoc>,
         isFirstSnapshot: Boolean
-    ) {
+    ): Boolean {
         val remoteById = remoteDocs.associateBy { it.id }
         val localSaved = historyRepository.getSavedTranslationsOnce()
         val localByDocId = localSaved.associateBy { itemDocId(it) }
+        var hadWriteFailures = false
 
         // 1. Pull remote items missing locally or needing pronunciation/detectedLanguage enrichment
         for ((docId, remote) in remoteById) {
@@ -457,7 +565,7 @@ class CloudSyncCoordinator(
                     historyRepository.deleteSavedByMatcher { itemDocId(it) == docId }
                 } else {
                     pendingSavedUploads.add(docId)
-                    firestoreRepo.upsertSavedTranslation(
+                    val writeResult = upsertSavedTranslationWithSpacing(
                         uid = uid,
                         docId = docId,
                         originalText = local.originalText,
@@ -467,13 +575,22 @@ class CloudSyncCoordinator(
                         targetLanguage = local.targetLanguage,
                         detectedLanguage = local.detectedLanguage,
                         clientCreatedAtMs = local.timestamp
-                    ).onFailure { markSyncError(it) }
+                    )
+                    if (writeResult.isFailure) {
+                        pendingSavedUploads.remove(docId)
+                        hadWriteFailures = true
+                        writeResult.exceptionOrNull()?.let {
+                            markChannelError(uid, CH_SAVED, it, finishedInitialSync = false)
+                        }
+                    }
                 }
             }
         }
 
         // 3. Handle remote removals of items seen earlier in this session
-        val removedFromRemote = knownRemoteSavedIds.filter { !remoteById.containsKey(it) && !pendingSavedUploads.contains(it) }
+        val removedFromRemote = knownRemoteSavedIds.filter {
+            !remoteById.containsKey(it) && !pendingSavedUploads.contains(it)
+        }
         for (removedId in removedFromRemote) {
             historyRepository.deleteSavedByMatcher { itemDocId(it) == removedId }
             pendingSavedDeletes.remove(removedId)
@@ -481,8 +598,9 @@ class CloudSyncCoordinator(
 
         knownRemoteSavedIds.clear()
         knownRemoteSavedIds.addAll(remoteById.keys)
-        val newConfirmed = (remoteById.keys + pendingSavedUploads).toSet()
-        saveConfirmedSet(KEY_CONFIRMED_SAVED_PREFIX, uid, newConfirmed)
+        // Store only server-confirmed IDs so failed uploads are retried rather than treated as deleted
+        saveConfirmedSet(KEY_CONFIRMED_SAVED_PREFIX, uid, remoteById.keys)
+        return hadWriteFailures
     }
 
     // --- Custom Dictionary Sync ---
@@ -493,27 +611,72 @@ class CloudSyncCoordinator(
             .catch { err ->
                 if (err is CancellationException) throw err
                 Log.w(TAG, "Dictionary listener stopped", err)
-                markSyncError(err)
+                markChannelError(uid, CH_DICTIONARY, err, finishedInitialSync = true)
             }
-            .collect { remoteDocs ->
+            .collect { snapshot ->
                 if (activeUid != uid) return@collect
+                if (snapshot.isFromCache) {
+                    if (snapshot.data.isNotEmpty()) {
+                        mergeMutex.withLock {
+                            if (activeUid != uid) return@withLock
+                            pullDictionaryPhrasesOnly(snapshot.data)
+                        }
+                    }
+                    if (!isNetworkAvailable()) {
+                        finishChannelWithoutClearingErrors(uid, CH_DICTIONARY)
+                    }
+                    return@collect
+                }
+
+                var hadWriteFailures = false
                 mergeMutex.withLock {
                     if (activeUid != uid) return@withLock
-                    reconcileDictionary(uid, remoteDocs, isFirstSnapshot = !initialEmissionHandled)
+                    hadWriteFailures = reconcileDictionary(
+                        uid = uid,
+                        remoteDocs = snapshot.data,
+                        isFirstSnapshot = !initialEmissionHandled
+                    )
                     initialEmissionHandled = true
                 }
-                markSyncSuccess(uid)
+                if (hadWriteFailures) {
+                    finishChannelWithoutClearingErrors(uid, CH_DICTIONARY)
+                } else {
+                    markChannelSuccess(uid, CH_DICTIONARY)
+                }
             }
+    }
+
+    private suspend fun pullDictionaryPhrasesOnly(remoteDocs: List<DictionaryPhraseDoc>) {
+        val localByDocId = customDictionaryRepository.getAllOnce().associateBy { dictDocId(it) }
+        for (remote in remoteDocs) {
+            val docId = remote.id
+            if (pendingDictDeletes.contains(docId)) continue
+            val local = localByDocId[docId]
+            val remoteTs = remote.clientCreatedAtMs.takeIf { it > 0L }
+                ?: remote.createdAt?.toDate()?.time
+                ?: System.currentTimeMillis()
+            if (local == null || (local.pronunciation.isBlank() && remote.pronunciation.isNotBlank())) {
+                customDictionaryRepository.upsertFromCloud(
+                    originalText = remote.originalText,
+                    translatedText = remote.translatedText,
+                    pronunciation = remote.pronunciation,
+                    sourceLanguage = remote.sourceLanguage,
+                    targetLanguage = remote.targetLanguage,
+                    createdAtMs = remoteTs
+                )
+            }
+        }
     }
 
     private suspend fun reconcileDictionary(
         uid: String,
         remoteDocs: List<DictionaryPhraseDoc>,
         isFirstSnapshot: Boolean
-    ) {
+    ): Boolean {
         val remoteById = remoteDocs.associateBy { it.id }
         val localList = customDictionaryRepository.getAllOnce()
         val localByDocId = localList.associateBy { dictDocId(it) }
+        var hadWriteFailures = false
 
         for ((docId, remote) in remoteById) {
             if (pendingDictDeletes.contains(docId)) continue
@@ -546,7 +709,7 @@ class CloudSyncCoordinator(
                     customDictionaryRepository.deleteByMatcher { dictDocId(it) == docId }
                 } else {
                     pendingDictUploads.add(docId)
-                    firestoreRepo.upsertDictionaryPhrase(
+                    val writeResult = firestoreRepo.upsertDictionaryPhrase(
                         uid = uid,
                         docId = docId,
                         originalText = local.originalText,
@@ -555,12 +718,21 @@ class CloudSyncCoordinator(
                         sourceLanguage = local.sourceLanguage,
                         targetLanguage = local.targetLanguage,
                         clientCreatedAtMs = local.createdAt
-                    ).onFailure { markSyncError(it) }
+                    )
+                    if (writeResult.isFailure) {
+                        pendingDictUploads.remove(docId)
+                        hadWriteFailures = true
+                        writeResult.exceptionOrNull()?.let {
+                            markChannelError(uid, CH_DICTIONARY, it, finishedInitialSync = false)
+                        }
+                    }
                 }
             }
         }
 
-        val removedFromRemote = knownRemoteDictIds.filter { !remoteById.containsKey(it) && !pendingDictUploads.contains(it) }
+        val removedFromRemote = knownRemoteDictIds.filter {
+            !remoteById.containsKey(it) && !pendingDictUploads.contains(it)
+        }
         for (removedId in removedFromRemote) {
             customDictionaryRepository.deleteByMatcher { dictDocId(it) == removedId }
             pendingDictDeletes.remove(removedId)
@@ -568,7 +740,9 @@ class CloudSyncCoordinator(
 
         knownRemoteDictIds.clear()
         knownRemoteDictIds.addAll(remoteById.keys)
-        saveConfirmedSet(KEY_CONFIRMED_DICT_PREFIX, uid, (remoteById.keys + pendingDictUploads).toSet())
+        // Store only server-confirmed IDs so failed uploads are retried rather than treated as deleted
+        saveConfirmedSet(KEY_CONFIRMED_DICT_PREFIX, uid, remoteById.keys)
+        return hadWriteFailures
     }
 
     // --- Ana Chatbot Conversations & Messages Sync ---
@@ -579,25 +753,93 @@ class CloudSyncCoordinator(
             .catch { err ->
                 if (err is CancellationException) throw err
                 Log.w(TAG, "Chatbot conversations listener stopped", err)
-                markSyncError(err)
+                markChannelError(uid, CH_CONVERSATIONS, err, finishedInitialSync = true)
             }
-            .collect { remoteDocs ->
+            .collect { snapshot ->
                 if (activeUid != uid) return@collect
+                if (snapshot.isFromCache) {
+                    if (snapshot.data.isNotEmpty()) {
+                        mergeMutex.withLock {
+                            if (activeUid != uid) return@withLock
+                            pullConversationsOnly(uid, snapshot.data)
+                        }
+                    }
+                    if (!isNetworkAvailable()) {
+                        finishChannelWithoutClearingErrors(uid, CH_CONVERSATIONS)
+                    }
+                    return@collect
+                }
+
+                var hadWriteFailures = false
                 mergeMutex.withLock {
                     if (activeUid != uid) return@withLock
-                    reconcileConversations(uid, remoteDocs, isFirstSnapshot = !initialEmissionHandled)
+                    hadWriteFailures = reconcileConversations(
+                        uid = uid,
+                        remoteDocs = snapshot.data,
+                        isFirstSnapshot = !initialEmissionHandled
+                    )
                     initialEmissionHandled = true
                 }
-                markSyncSuccess(uid)
+                if (hadWriteFailures) {
+                    finishChannelWithoutClearingErrors(uid, CH_CONVERSATIONS)
+                } else {
+                    markChannelSuccess(uid, CH_CONVERSATIONS)
+                }
             }
+    }
+
+    private suspend fun pullConversationsOnly(uid: String, remoteDocs: List<ChatbotConversationDoc>) {
+        for (remote in remoteDocs) {
+            val syncId = remote.id
+            if (pendingConvDeletes.contains(syncId)) continue
+            val mappedLocalId = getLocalConvId(syncId)
+            val createdMs = remote.clientCreatedAtMs.takeIf { it > 0L }
+                ?: remote.createdAt?.toDate()?.time
+                ?: System.currentTimeMillis()
+            val updatedMs = remote.clientUpdatedAtMs.takeIf { it > 0L }
+                ?: remote.updatedAt?.toDate()?.time
+                ?: createdMs
+
+            val localId = chatbotHistoryRepository.upsertConversationFromCloud(
+                existingLocalId = mappedLocalId,
+                title = remote.title,
+                isPinned = remote.pinned,
+                createdAtMs = createdMs,
+                updatedAtMs = updatedMs
+            )
+            saveConversationMapping(localId, syncId)
+
+            val versionToken = "${remote.clientUpdatedAtMs}|${remote.updatedAt?.seconds ?: 0L}|${remote.title}|${remote.pinned}"
+            if (remoteConvVersions[syncId] != versionToken) {
+                firestoreRepo.getMessagesOnce(uid, syncId).onSuccess { remoteMsgs ->
+                    if (remoteMsgs.isNotEmpty()) {
+                        val entities = remoteMsgs.map { msgDoc ->
+                            ChatbotMessageEntity(
+                                id = msgDoc.id,
+                                conversationId = localId,
+                                role = if (msgDoc.role == "USER") "USER" else "ASSISTANT",
+                                text = msgDoc.text,
+                                orderIndex = msgDoc.orderIndex,
+                                createdAt = msgDoc.clientCreatedAtMs.takeIf { it > 0L }
+                                    ?: msgDoc.createdAt?.toDate()?.time
+                                    ?: System.currentTimeMillis()
+                            )
+                        }
+                        chatbotHistoryRepository.reconcileMessagesFromCloud(localId, entities)
+                        onConversationUpdatedFromCloud(localId)
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun reconcileConversations(
         uid: String,
         remoteDocs: List<ChatbotConversationDoc>,
         isFirstSnapshot: Boolean
-    ) {
+    ): Boolean {
         val remoteBySyncId = remoteDocs.associateBy { it.id }
+        var hadWriteFailures = false
 
         // 1. Pull new or modified remote conversations & their messages
         for ((syncId, remote) in remoteBySyncId) {
@@ -623,9 +865,9 @@ class CloudSyncCoordinator(
             val versionToken = "${remote.clientUpdatedAtMs}|${remote.updatedAt?.seconds ?: 0L}|${remote.title}|${remote.pinned}"
             val prevVersion = remoteConvVersions[syncId]
             if (prevVersion != versionToken) {
-                remoteConvVersions[syncId] = versionToken
                 val msgsResult = firestoreRepo.getMessagesOnce(uid, syncId)
                 msgsResult.onSuccess { remoteMsgs ->
+                    remoteConvVersions[syncId] = versionToken
                     val entities = remoteMsgs.map { msgDoc ->
                         ChatbotMessageEntity(
                             id = msgDoc.id,
@@ -666,10 +908,16 @@ class CloudSyncCoordinator(
                             text = unsynced.text,
                             orderIndex = unsynced.orderIndex,
                             msgCreatedAtMs = unsynced.createdAt
-                        )
+                        ).onFailure { err ->
+                            hadWriteFailures = true
+                            markChannelError(uid, CH_CONVERSATIONS, err, finishedInitialSync = false)
+                        }
                     }
                     knownRemoteMsgIds[syncId] = remoteIds + localUnsyncedToKeep.map { it.id }
-                }.onFailure { markSyncError(it) }
+                }.onFailure { err ->
+                    hadWriteFailures = true
+                    markChannelError(uid, CH_CONVERSATIONS, err, finishedInitialSync = false)
+                }
             }
             pendingConvUploads.remove(syncId)
         }
@@ -706,8 +954,9 @@ class CloudSyncCoordinator(
                 saveConversationMapping(localConv.id, it)
             }
             pendingConvUploads.add(syncId)
+            var convFailed = false
             for (msg in messages) {
-                firestoreRepo.saveConversationMessageAtomic(
+                val res = firestoreRepo.saveConversationMessageAtomic(
                     uid = uid,
                     convSyncId = syncId,
                     title = localConv.title,
@@ -719,12 +968,24 @@ class CloudSyncCoordinator(
                     text = msg.text,
                     orderIndex = msg.orderIndex,
                     msgCreatedAtMs = msg.createdAt
-                ).onFailure { markSyncError(it) }
+                )
+                if (res.isFailure) {
+                    convFailed = true
+                    hadWriteFailures = true
+                    res.exceptionOrNull()?.let {
+                        markChannelError(uid, CH_CONVERSATIONS, it, finishedInitialSync = false)
+                    }
+                }
+            }
+            if (convFailed) {
+                pendingConvUploads.remove(syncId)
             }
         }
 
         // 3. Delete locally if removed remotely during active session
-        val removedRemote = knownRemoteConvIds.filter { !remoteBySyncId.containsKey(it) && !pendingConvUploads.contains(it) }
+        val removedRemote = knownRemoteConvIds.filter {
+            !remoteBySyncId.containsKey(it) && !pendingConvUploads.contains(it)
+        }
         for (removedSyncId in removedRemote) {
             val localId = getLocalConvId(removedSyncId)
             if (localId != null) {
@@ -737,7 +998,9 @@ class CloudSyncCoordinator(
 
         knownRemoteConvIds.clear()
         knownRemoteConvIds.addAll(remoteBySyncId.keys)
-        saveConfirmedSet(KEY_CONFIRMED_CONV_PREFIX, uid, (remoteBySyncId.keys + pendingConvUploads).toSet())
+        // Store only server-confirmed IDs so failed uploads are retried rather than treated as deleted
+        saveConfirmedSet(KEY_CONFIRMED_CONV_PREFIX, uid, remoteBySyncId.keys)
+        return hadWriteFailures
     }
 
     // --- Preferences Sync ---
@@ -748,36 +1011,121 @@ class CloudSyncCoordinator(
             .catch { err ->
                 if (err is CancellationException) throw err
                 Log.w(TAG, "Preferences listener stopped", err)
-                markSyncError(err)
+                markChannelError(uid, CH_PREFERENCES, err, finishedInitialSync = true)
             }
-            .collect { remotePrefs ->
+            .collect { snapshot ->
                 if (activeUid != uid) return@collect
+                val remotePrefs = snapshot.data
+
+                if (snapshot.isFromCache) {
+                    // Never upload default preferences or overwrite cloud data from a cached (possibly empty) snapshot
+                    if (remotePrefs != null && !isNetworkAvailable()) {
+                        val currentLocal = readLocalPreferences()
+                        val hasSyncedBefore = getLastSyncedAtMs(uid) > 0L
+                        val shouldApplyCached = (!hasSyncedBefore || remotePrefs.clientUpdatedAtMs > getLocalPrefsUpdatedAtMs()) &&
+                            !prefsEquivalent(currentLocal, remotePrefs)
+                        if (shouldApplyCached) {
+                            applyRemotePreferencesSafely(remotePrefs)
+                        }
+                    }
+                    if (!isNetworkAvailable()) {
+                        finishChannelWithoutClearingErrors(uid, CH_PREFERENCES)
+                    }
+                    return@collect
+                }
+
+                val hasSyncedWithCloudOnce = getLastSyncedAtMs(uid) > 0L
+                var writeResult: Result<Unit> = Result.success(Unit)
                 if (remotePrefs == null) {
                     val localDoc = readLocalPreferences().copy(
                         clientUpdatedAtMs = getLocalPrefsUpdatedAtMs().takeIf { it > 0L }
                             ?: System.currentTimeMillis()
                     )
-                    firestoreRepo.upsertPreferences(uid, localDoc)
-                        .onFailure { markSyncError(it) }
+                    writeResult = upsertPreferencesWithSpacing(uid, localDoc)
                 } else {
                     val localUpdatedMs = getLocalPrefsUpdatedAtMs()
                     val currentLocal = readLocalPreferences()
-                    if (!initialHandled && localUpdatedMs > remotePrefs.clientUpdatedAtMs && !prefsEquivalent(currentLocal, remotePrefs)) {
-                        firestoreRepo.upsertPreferences(uid, currentLocal.copy(clientUpdatedAtMs = localUpdatedMs))
-                            .onFailure { markSyncError(it) }
+                    if (!initialHandled &&
+                        hasSyncedWithCloudOnce &&
+                        localUpdatedMs > remotePrefs.clientUpdatedAtMs &&
+                        !prefsEquivalent(currentLocal, remotePrefs)
+                    ) {
+                        writeResult = upsertPreferencesWithSpacing(
+                            uid,
+                            currentLocal.copy(clientUpdatedAtMs = localUpdatedMs)
+                        )
                     } else if (!prefsEquivalent(currentLocal, remotePrefs)) {
-                        try {
-                            isApplyingRemotePrefs = true
-                            applyRemotePreferences(remotePrefs)
-                            setLocalPrefsUpdatedAtMs(remotePrefs.clientUpdatedAtMs)
-                        } finally {
-                            isApplyingRemotePrefs = false
-                        }
+                        applyRemotePreferencesSafely(remotePrefs)
                     }
                 }
                 initialHandled = true
-                markSyncSuccess(uid)
+                writeResult
+                    .onSuccess { markChannelSuccess(uid, CH_PREFERENCES) }
+                    .onFailure { err ->
+                        markChannelError(uid, CH_PREFERENCES, err, finishedInitialSync = true)
+                    }
             }
+    }
+
+    private suspend fun applyRemotePreferencesSafely(remotePrefs: UserPreferencesDoc) {
+        try {
+            isApplyingRemotePrefs = true
+            applyRemotePreferences(remotePrefs)
+            setLocalPrefsUpdatedAtMs(remotePrefs.clientUpdatedAtMs)
+        } finally {
+            isApplyingRemotePrefs = false
+        }
+    }
+
+    private suspend fun upsertPreferencesWithSpacing(uid: String, prefsDoc: UserPreferencesDoc): Result<Unit> {
+        return prefsWriteMutex.withLock {
+            val nowMs = monotonicNowMs()
+            val elapsed = nowMs - lastPrefsWriteElapsedMs
+            if (lastPrefsWriteElapsedMs > 0L && elapsed in 0 until MIN_PREFS_WRITE_INTERVAL_MS) {
+                delay(MIN_PREFS_WRITE_INTERVAL_MS - elapsed)
+            }
+            val result = firestoreRepo.upsertPreferences(uid, prefsDoc)
+            lastPrefsWriteElapsedMs = monotonicNowMs()
+            result
+        }
+    }
+
+    private suspend fun upsertSavedTranslationWithSpacing(
+        uid: String,
+        docId: String,
+        originalText: String,
+        translatedText: String,
+        pronunciation: String?,
+        sourceLanguage: String,
+        targetLanguage: String,
+        detectedLanguage: String,
+        clientCreatedAtMs: Long,
+        abortIfPendingDelete: Boolean = false
+    ): Result<Unit> {
+        val docMutex = savedDocWriteMutexes.computeIfAbsent(docId) { Mutex() }
+        return docMutex.withLock {
+            val lastWriteMs = lastSavedDocWriteElapsedMs[docId] ?: 0L
+            val elapsed = monotonicNowMs() - lastWriteMs
+            if (lastWriteMs > 0L && elapsed in 0 until MIN_SAVED_WRITE_INTERVAL_MS) {
+                delay(MIN_SAVED_WRITE_INTERVAL_MS - elapsed)
+            }
+            if (abortIfPendingDelete && (activeUid != uid || pendingSavedDeletes.contains(docId))) {
+                return@withLock Result.success(Unit)
+            }
+            val result = firestoreRepo.upsertSavedTranslation(
+                uid = uid,
+                docId = docId,
+                originalText = originalText,
+                translatedText = translatedText,
+                pronunciation = pronunciation,
+                sourceLanguage = sourceLanguage,
+                targetLanguage = targetLanguage,
+                detectedLanguage = detectedLanguage,
+                clientCreatedAtMs = clientCreatedAtMs
+            )
+            lastSavedDocWriteElapsedMs[docId] = monotonicNowMs()
+            result
+        }
     }
 
     // --- Local Mutation Hooks (Called from TranslationViewModel) ---
@@ -789,7 +1137,7 @@ class CloudSyncCoordinator(
             if (isSaved) {
                 pendingSavedDeletes.remove(docId)
                 pendingSavedUploads.add(docId)
-                firestoreRepo.upsertSavedTranslation(
+                upsertSavedTranslationWithSpacing(
                     uid = uid,
                     docId = docId,
                     originalText = item.originalText,
@@ -801,17 +1149,23 @@ class CloudSyncCoordinator(
                     clientCreatedAtMs = item.timestamp
                 ).onSuccess {
                     pendingSavedUploads.remove(docId)
-                    markSyncSuccess(uid)
-                }.onFailure { markSyncError(it) }
+                    markChannelSuccess(uid, CH_SAVED)
+                }.onFailure { err ->
+                    pendingSavedUploads.remove(docId)
+                    markChannelError(uid, CH_SAVED, err, finishedInitialSync = false)
+                }
             } else {
                 pendingSavedUploads.remove(docId)
                 pendingSavedDeletes.add(docId)
-                firestoreRepo.deleteSavedTranslation(uid, docId)
-                    .onSuccess {
-                        pendingSavedDeletes.remove(docId)
-                        markSyncSuccess(uid)
-                    }
-                    .onFailure { markSyncError(it) }
+                val docMutex = savedDocWriteMutexes.computeIfAbsent(docId) { Mutex() }
+                docMutex.withLock {
+                    firestoreRepo.deleteSavedTranslation(uid, docId)
+                }.onSuccess {
+                    pendingSavedDeletes.remove(docId)
+                    markChannelSuccess(uid, CH_SAVED)
+                }.onFailure { err ->
+                    markChannelError(uid, CH_SAVED, err, finishedInitialSync = false)
+                }
             }
         }
     }
@@ -821,7 +1175,7 @@ class CloudSyncCoordinator(
         val uid = activeUid ?: return
         val docId = itemDocId(item)
         scope.launch(Dispatchers.IO) {
-            firestoreRepo.upsertSavedTranslation(
+            upsertSavedTranslationWithSpacing(
                 uid = uid,
                 docId = docId,
                 originalText = item.originalText,
@@ -830,9 +1184,10 @@ class CloudSyncCoordinator(
                 sourceLanguage = item.sourceLanguage,
                 targetLanguage = item.targetLanguage,
                 detectedLanguage = item.detectedLanguage,
-                clientCreatedAtMs = item.timestamp
-            ).onSuccess { markSyncSuccess(uid) }
-                .onFailure { markSyncError(it) }
+                clientCreatedAtMs = item.timestamp,
+                abortIfPendingDelete = true
+            ).onSuccess { markChannelSuccess(uid, CH_SAVED) }
+                .onFailure { err -> markChannelError(uid, CH_SAVED, err, finishedInitialSync = false) }
         }
     }
 
@@ -858,8 +1213,11 @@ class CloudSyncCoordinator(
                 clientCreatedAtMs = phrase.createdAt
             ).onSuccess {
                 pendingDictUploads.remove(docId)
-                markSyncSuccess(uid)
-            }.onFailure { markSyncError(it) }
+                markChannelSuccess(uid, CH_DICTIONARY)
+            }.onFailure { err ->
+                pendingDictUploads.remove(docId)
+                markChannelError(uid, CH_DICTIONARY, err, finishedInitialSync = false)
+            }
         }
     }
 
@@ -872,9 +1230,11 @@ class CloudSyncCoordinator(
             firestoreRepo.deleteDictionaryPhrase(uid, docId)
                 .onSuccess {
                     pendingDictDeletes.remove(docId)
-                    markSyncSuccess(uid)
+                    markChannelSuccess(uid, CH_DICTIONARY)
                 }
-                .onFailure { markSyncError(it) }
+                .onFailure { err ->
+                    markChannelError(uid, CH_DICTIONARY, err, finishedInitialSync = false)
+                }
         }
     }
 
@@ -903,8 +1263,11 @@ class CloudSyncCoordinator(
                 msgCreatedAtMs = entity.createdAt
             ).onSuccess {
                 pendingConvUploads.remove(syncId)
-                markSyncSuccess(uid)
-            }.onFailure { markSyncError(it) }
+                markChannelSuccess(uid, CH_CONVERSATIONS)
+            }.onFailure { err ->
+                pendingConvUploads.remove(syncId)
+                markChannelError(uid, CH_CONVERSATIONS, err, finishedInitialSync = false)
+            }
         }
     }
 
@@ -913,8 +1276,8 @@ class CloudSyncCoordinator(
         val syncId = getSyncIdForLocalConv(conversationId) ?: return
         scope.launch(Dispatchers.IO) {
             firestoreRepo.deleteMessagesAfterOrder(uid, syncId, afterOrderIndex)
-                .onSuccess { markSyncSuccess(uid) }
-                .onFailure { markSyncError(it) }
+                .onSuccess { markChannelSuccess(uid, CH_CONVERSATIONS) }
+                .onFailure { err -> markChannelError(uid, CH_CONVERSATIONS, err, finishedInitialSync = false) }
         }
     }
 
@@ -929,8 +1292,8 @@ class CloudSyncCoordinator(
                 title = conv.title,
                 pinned = conv.isPinned,
                 clientUpdatedAtMs = conv.updatedAt
-            ).onSuccess { markSyncSuccess(uid) }
-                .onFailure { markSyncError(it) }
+            ).onSuccess { markChannelSuccess(uid, CH_CONVERSATIONS) }
+                .onFailure { err -> markChannelError(uid, CH_CONVERSATIONS, err, finishedInitialSync = false) }
         }
     }
 
@@ -944,9 +1307,11 @@ class CloudSyncCoordinator(
                 .onSuccess {
                     pendingConvDeletes.remove(syncId)
                     removeConversationMapping(conversationId, syncId)
-                    markSyncSuccess(uid)
+                    markChannelSuccess(uid, CH_CONVERSATIONS)
                 }
-                .onFailure { markSyncError(it) }
+                .onFailure { err ->
+                    markChannelError(uid, CH_CONVERSATIONS, err, finishedInitialSync = false)
+                }
         }
     }
 
@@ -985,13 +1350,15 @@ class CloudSyncCoordinator(
             delay(PREFS_DEBOUNCE_MS)
             if (activeUid != uid) return@launch
             val doc = readLocalPreferences().copy(clientUpdatedAtMs = now)
-            firestoreRepo.upsertPreferences(uid, doc)
-                .onSuccess { markSyncSuccess(uid) }
-                .onFailure { markSyncError(it) }
+            upsertPreferencesWithSpacing(uid, doc)
+                .onSuccess { markChannelSuccess(uid, CH_PREFERENCES) }
+                .onFailure { err -> markChannelError(uid, CH_PREFERENCES, err, finishedInitialSync = false) }
         }
     }
 
     // --- Helpers ---
+
+    private fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
 
     private fun itemDocId(item: TranslationItem): String =
         SyncIdUtils.savedTranslationDocId(
@@ -1051,29 +1418,56 @@ class CloudSyncCoordinator(
         syncPrefs.edit().putLong(KEY_LOCAL_PREFS_UPDATED_AT, timestampMs).apply()
     }
 
-    private fun markSyncSuccess(uid: String) {
-        val now = System.currentTimeMillis()
-        syncPrefs.edit().putLong("$KEY_LAST_SYNCED_PREFIX$uid", now).apply()
+    private fun getLastSyncedAtMs(uid: String): Long =
+        syncPrefs.getLong("$KEY_LAST_SYNCED_PREFIX$uid", 0L)
+
+    private fun refreshAccountSyncFlags(uid: String, newSyncTimestampMs: Long? = null) {
+        val remainingError = channelErrors.values.firstOrNull()
+        val stillSyncing = activeInitialSyncChannels.isNotEmpty()
         _accountState.update {
             if (it.userId == uid) {
                 it.copy(
-                    isSyncing = false,
-                    syncErrorMessage = null,
-                    lastSyncedAtMs = now
+                    isSyncing = stillSyncing,
+                    syncErrorMessage = remainingError,
+                    lastSyncedAtMs = if (remainingError == null && newSyncTimestampMs != null) {
+                        newSyncTimestampMs
+                    } else {
+                        it.lastSyncedAtMs
+                    }
                 )
             } else it
         }
     }
 
-    private fun markSyncError(err: Throwable) {
+    private fun markChannelSuccess(uid: String, channel: String) {
+        if (activeUid != uid) return
+        channelErrors.remove(channel)
+        activeInitialSyncChannels.remove(channel)
+        val now = System.currentTimeMillis()
+        syncPrefs.edit().putLong("$KEY_LAST_SYNCED_PREFIX$uid", now).apply()
+        refreshAccountSyncFlags(uid, newSyncTimestampMs = now)
+    }
+
+    private fun finishChannelWithoutClearingErrors(uid: String, channel: String) {
+        if (activeUid != uid) return
+        activeInitialSyncChannels.remove(channel)
+        refreshAccountSyncFlags(uid)
+    }
+
+    private fun markChannelError(
+        uid: String,
+        channel: String,
+        err: Throwable,
+        finishedInitialSync: Boolean
+    ) {
+        if (activeUid != uid) return
         val message = err.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "Não foi possível sincronizar agora."
-        _accountState.update {
-            it.copy(
-                isSyncing = false,
-                syncErrorMessage = message
-            )
+        channelErrors[channel] = message
+        if (finishedInitialSync) {
+            activeInitialSyncChannels.remove(channel)
         }
+        refreshAccountSyncFlags(uid)
     }
 
     private fun prefsEquivalent(a: UserPreferencesDoc, b: UserPreferencesDoc): Boolean {
