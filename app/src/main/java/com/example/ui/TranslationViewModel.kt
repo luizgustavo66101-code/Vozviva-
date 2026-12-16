@@ -37,6 +37,7 @@ import com.example.data.ai.ImageTranslationRequest
 import com.example.data.ai.ImageTranslationResult
 import com.example.data.ai.MultimodalImageTranslator
 import com.example.data.ai.NaturalizationContextTurn
+import com.example.data.ai.NaturalizationOutcome
 import com.example.data.ai.NaturalizationRequest
 import com.example.data.ai.OfflinePhoneticPronunciationEngine
 import com.example.data.ai.PronunciationGenerator
@@ -287,6 +288,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     internal var languageDetectorOverride: (suspend (String, String?) -> String?)? = null
     internal var translationNaturalizerOverride: (suspend (original: String, literal: String, sourceLang: String, targetLang: String) -> Result<String>)? = null
     internal var naturalizationRequestOverride: (suspend (NaturalizationRequest) -> Result<String>)? = null
+    internal var naturalizationDetailedOverride: (suspend (NaturalizationRequest) -> Result<NaturalizationOutcome>)? = null
     internal var imageOcrOverride: (suspend (Bitmap) -> Result<String>)? = null
     internal var multimodalImageTranslatorOverride: (suspend (ImageTranslationRequest) -> Result<ImageTranslationResult>)? = null
     internal var imageUriDecoderOverride: (suspend (Uri) -> Bitmap?)? = null
@@ -1804,22 +1806,36 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     }
                 }
 
-                val finalTranslated = if (shouldNaturalizeVoice) {
-                    naturalizeChatText(
+                val shouldRequestPunctuation = shouldNaturalizeVoice &&
+                    FirebaseTranslationNaturalizer.needsPunctuationRefinement(text)
+
+                val (finalTranslated, resolvedOriginal) = if (shouldNaturalizeVoice) {
+                    naturalizeChatTextDetailed(
                         originalText = text,
                         literalTranslation = literalTranslated,
                         sourceLang = sourceLang,
-                        targetLang = targetLang
+                        targetLang = targetLang,
+                        requestPunctuatedOriginal = shouldRequestPunctuation
                     ).fold(
-                        onSuccess = { naturalized -> naturalized.trim().ifBlank { literalTranslated } },
+                        onSuccess = { outcome ->
+                            val safeOriginal = if (shouldRequestPunctuation) {
+                                FirebaseTranslationNaturalizer.acceptPunctuatedOriginal(
+                                    text,
+                                    outcome.punctuatedOriginal
+                                ) ?: text
+                            } else {
+                                text
+                            }
+                            outcome.naturalizedText.trim().ifBlank { literalTranslated } to safeOriginal
+                        },
                         onFailure = { err ->
                             if (err is CancellationException) throw err
                             Log.w(TAG, "Voice AI naturalization failed; preserving ML Kit translation", err)
-                            literalTranslated
+                            literalTranslated to text
                         }
                     )
                 } else {
-                    literalTranslated
+                    literalTranslated to text
                 }
                 val totalElapsedMs = SystemClock.elapsedRealtime() - startMs
 
@@ -1832,7 +1848,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
                 val detectedLabel = "${sourceLangInfo.flagEmoji} ${sourceLangInfo.displayName} → ${targetLangInfo.flagEmoji} ${targetLangInfo.displayName}"
                 val item = TranslationItem(
-                    originalText = text,
+                    originalText = resolvedOriginal,
                     translatedText = finalTranslated,
                     sourceLanguage = sourceLang,
                     targetLanguage = targetLang,
@@ -1841,8 +1857,10 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 )
 
                 _uiState.update {
+                    val isCurrentUtterance = it.originalText == text
                     it.copy(
-                        translatedText = if (it.originalText == text || !shouldNaturalizeVoice) finalTranslated else it.translatedText,
+                        originalText = if (isCurrentUtterance) resolvedOriginal else it.originalText,
+                        translatedText = if (isCurrentUtterance || !shouldNaturalizeVoice) finalTranslated else it.translatedText,
                         currentLatencyMs = totalElapsedMs,
                         history = listOf(item) + it.history,
                         status = if (it.isContinuousLocked && (speechRecognizerManager.isSessionActive() || pausedSpeechForTts)) {
@@ -1858,7 +1876,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
                 viewModelScope.launch {
                     val newId = historyRepository.saveTranslation(
-                        originalText = text,
+                        originalText = resolvedOriginal,
                         translatedText = finalTranslated,
                         sourceLanguage = sourceLang,
                         targetLanguage = targetLang,
@@ -1867,7 +1885,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     if (newId > 0) {
                         requestPronunciationForItem(
                             databaseId = newId,
-                            originalText = text,
+                            originalText = resolvedOriginal,
                             translatedText = finalTranslated,
                             sourceLanguage = sourceLang,
                             targetLanguage = targetLang
@@ -3616,6 +3634,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         return textTranslatorOverride == null ||
             translationNaturalizerOverride != null ||
             naturalizationRequestOverride != null ||
+            naturalizationDetailedOverride != null ||
             translationNaturalizer !is FirebaseTranslationNaturalizer
     }
 
@@ -3649,15 +3668,18 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             .map { NaturalizationContextTurn(originalText = it.originalText, translatedText = it.translatedText) }
     }
 
-    private suspend fun naturalizeChatText(
+    private suspend fun naturalizeChatTextDetailed(
         originalText: String,
         literalTranslation: String,
         sourceLang: String,
-        targetLang: String
-    ): Result<String> {
+        targetLang: String,
+        requestPunctuatedOriginal: Boolean = false
+    ): Result<NaturalizationOutcome> {
+        val detailedOverride = naturalizationDetailedOverride
         val simpleOverride = translationNaturalizerOverride
-        if (simpleOverride != null && naturalizationRequestOverride == null) {
+        if (simpleOverride != null && naturalizationRequestOverride == null && detailedOverride == null) {
             return simpleOverride(originalText, literalTranslation, sourceLang, targetLang)
+                .map { NaturalizationOutcome(naturalizedText = it) }
         }
         val sourceInfo = AvailableLanguages.find(sourceLang)
         val targetInfo = AvailableLanguages.find(targetLang)
@@ -3672,13 +3694,31 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             targetLanguageName = targetInfo.displayName,
             targetLanguageNativeName = targetInfo.nativeName,
             targetCountryName = targetInfo.countryName,
-            conversationHistory = buildRecentNaturalizationContext(sourceLang, targetLang, originalText)
+            conversationHistory = buildRecentNaturalizationContext(sourceLang, targetLang, originalText),
+            requestPunctuatedOriginal = requestPunctuatedOriginal
         )
+        if (detailedOverride != null) {
+            return detailedOverride(request)
+        }
         val requestOverride = naturalizationRequestOverride
         if (requestOverride != null) {
-            return requestOverride(request)
+            return requestOverride(request).map { NaturalizationOutcome(naturalizedText = it) }
         }
-        return translationNaturalizer.naturalizeTranslation(request)
+        return translationNaturalizer.naturalizeTranslationDetailed(request)
+    }
+
+    private suspend fun naturalizeChatText(
+        originalText: String,
+        literalTranslation: String,
+        sourceLang: String,
+        targetLang: String
+    ): Result<String> {
+        return naturalizeChatTextDetailed(
+            originalText = originalText,
+            literalTranslation = literalTranslation,
+            sourceLang = sourceLang,
+            targetLang = targetLang
+        ).map { it.naturalizedText }
     }
 
     private fun scheduleDraftNaturalization(
@@ -3720,11 +3760,15 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
 
-            val result = naturalizeChatText(
+            val shouldRequestPunctuation = currentText.lastInputOrigin == ChatInputOrigin.VOICE_DICTATION &&
+                FirebaseTranslationNaturalizer.needsPunctuationRefinement(requestedText)
+
+            val result = naturalizeChatTextDetailed(
                 originalText = requestedText,
                 literalTranslation = literalTranslation,
                 sourceLang = requestedSource,
-                targetLang = requestedTarget
+                targetLang = requestedTarget,
+                requestPunctuatedOriginal = shouldRequestPunctuation
             )
 
             val afterState = _uiState.value
@@ -3738,12 +3782,34 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 return@launch
             }
 
-            result.onSuccess { naturalized ->
-                val finalOutput = naturalized.trim().ifBlank { literalTranslation }
-                lastNaturalizedSignature = sig
+            result.onSuccess { outcome ->
+                val finalOutput = outcome.naturalizedText.trim().ifBlank { literalTranslation }
+                val safePunctuated = if (
+                    shouldRequestPunctuation &&
+                    afterText.lastInputOrigin == ChatInputOrigin.VOICE_DICTATION
+                ) {
+                    FirebaseTranslationNaturalizer.acceptPunctuatedOriginal(
+                        requestedText,
+                        outcome.punctuatedOriginal
+                    )
+                } else {
+                    null
+                }
+                val resolvedSourceText = safePunctuated ?: requestedText
+                val resolvedSig = buildChatSignature(requestedSource, requestedTarget, resolvedSourceText)
+                lastNaturalizedSignature = resolvedSig
+                if (safePunctuated != null) {
+                    lastLiteralSignature = resolvedSig
+                    lastLiteralTranslation = literalTranslation
+                    if (manualTextLanguageLockedForText?.trim() == requestedText.trim()) {
+                        manualTextLanguageLockedForText = resolvedSourceText
+                    }
+                }
                 _uiState.update {
                     it.copy(
                         textTranslation = it.textTranslation.copy(
+                            sourceText = if (safePunctuated != null) resolvedSourceText else it.textTranslation.sourceText,
+                            lastOriginalText = if (safePunctuated != null) resolvedSourceText else it.textTranslation.lastOriginalText,
                             translatedText = finalOutput,
                             isNaturalizing = false
                         )
@@ -4085,8 +4151,9 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     )
                 }
+                val literalInput = MlKitTextRecognizerManager.prepareTextForOfflineTranslation(ocrText)
                 val literalResult = translateChatText(
-                    text = ocrText,
+                    text = literalInput,
                     sourceLang = sourceLang,
                     targetLang = targetLang
                 )
@@ -4482,7 +4549,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             manualTextLanguageLockedForText == null ||
             manualTextLanguageLockedForText?.trim() != textToSend
         manualTextLanguageLockedForText = null
-        val capturedDictationHint = if (current.lastInputOrigin == ChatInputOrigin.VOICE_DICTATION) {
+        val wasVoiceDictation = current.lastInputOrigin == ChatInputOrigin.VOICE_DICTATION
+        val capturedDictationHint = if (wasVoiceDictation) {
             speechRecognizerManager.getLastDetectedLanguageTag() ?: latestVoiceRecognizerLanguageTag
         } else {
             null
@@ -4645,27 +4713,44 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
 
-            val finalTranslation = if (runAiNow) {
-                val aiResult = naturalizeChatText(
+            val shouldRequestPunctuation = runAiNow &&
+                wasVoiceDictation &&
+                FirebaseTranslationNaturalizer.needsPunctuationRefinement(textToSend)
+
+            val (finalTranslation, resolvedOriginalText) = if (runAiNow) {
+                val aiResult = naturalizeChatTextDetailed(
                     originalText = textToSend,
                     literalTranslation = literalText,
                     sourceLang = resolvedSource,
-                    targetLang = resolvedTarget
+                    targetLang = resolvedTarget,
+                    requestPunctuatedOriginal = shouldRequestPunctuation
                 )
                 aiResult.fold(
-                    onSuccess = { naturalized ->
-                        val trimmed = naturalized.trim().ifBlank { literalText }
-                        lastNaturalizedSignature = resolvedSig
-                        trimmed
+                    onSuccess = { outcome ->
+                        val trimmed = outcome.naturalizedText.trim().ifBlank { literalText }
+                        val safeOriginal = if (shouldRequestPunctuation) {
+                            FirebaseTranslationNaturalizer.acceptPunctuatedOriginal(
+                                textToSend,
+                                outcome.punctuatedOriginal
+                            ) ?: textToSend
+                        } else {
+                            textToSend
+                        }
+                        lastNaturalizedSignature = buildChatSignature(
+                            resolvedSource,
+                            resolvedTarget,
+                            safeOriginal
+                        )
+                        trimmed to safeOriginal
                     },
                     onFailure = { err ->
                         if (err is CancellationException) throw err
                         Log.w(TAG, "Chat submit AI naturalization failed; falling back to ML Kit", err)
-                        literalText
+                        literalText to textToSend
                     }
                 )
             } else {
-                literalText
+                literalText to textToSend
             }
 
             val latest = _uiState.value.textTranslation
@@ -4683,7 +4768,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 it.copy(
                     textTranslation = it.textTranslation.copy(
                         translatedText = finalTranslation,
-                        lastOriginalText = textToSend,
+                        lastOriginalText = resolvedOriginalText,
                         isTranslating = false,
                         isNaturalizing = false,
                         isModelReady = true,
@@ -4693,7 +4778,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             }
             if (finalTranslation.isNotBlank()) {
                 recordSubmittedChatTranslationToHistory(
-                    originalText = textToSend,
+                    originalText = resolvedOriginalText,
                     translatedText = finalTranslation,
                     sourceLanguage = resolvedSource,
                     targetLanguage = resolvedTarget

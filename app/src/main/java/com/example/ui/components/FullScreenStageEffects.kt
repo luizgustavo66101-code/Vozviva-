@@ -6,9 +6,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,7 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -28,7 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -38,9 +45,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal enum class FullScreenTextScale(
     val labelRes: Int,
@@ -50,27 +60,44 @@ internal enum class FullScreenTextScale(
 ) {
     MEDIUM(
         labelRes = R.string.fullscreen_size_medium,
-        marqueeHeightFraction = 0.58f,
-        staticCapFraction = 0.46f,
+        marqueeHeightFraction = 0.42f,
+        staticCapFraction = 0.44f,
         maxStaticSp = 112f
     ),
     LARGE(
         labelRes = R.string.fullscreen_size_large,
-        marqueeHeightFraction = 0.74f,
-        staticCapFraction = 0.65f,
-        maxStaticSp = 160f
+        marqueeHeightFraction = 0.58f,
+        staticCapFraction = 0.62f,
+        maxStaticSp = 164f
     ),
     MAX(
         labelRes = R.string.fullscreen_size_max,
-        marqueeHeightFraction = 0.89f,
-        staticCapFraction = 0.84f,
-        maxStaticSp = 228f
+        marqueeHeightFraction = 0.74f,
+        staticCapFraction = 0.80f,
+        maxStaticSp = 240f
     );
 
     fun next(): FullScreenTextScale = when (this) {
         MEDIUM -> LARGE
         LARGE -> MAX
         MAX -> MEDIUM
+    }
+}
+
+internal enum class MarqueeSpeed(
+    val multiplier: Float,
+    val labelRes: Int
+) {
+    SLOW(0.5f, R.string.fullscreen_speed_0_5x),
+    NORMAL(1.0f, R.string.fullscreen_speed_1x),
+    FAST(1.5f, R.string.fullscreen_speed_1_5x),
+    TURBO(2.0f, R.string.fullscreen_speed_2x);
+
+    fun next(): MarqueeSpeed = when (this) {
+        NORMAL -> FAST
+        FAST -> TURBO
+        TURBO -> SLOW
+        SLOW -> NORMAL
     }
 }
 
@@ -239,23 +266,47 @@ internal fun AutoFitStaticCaption(
 
 private class MarqueeScrollTracker {
     var initialized: Boolean = false
-    var offsetPx: Float = 0f
+    var offsetPx by mutableFloatStateOf(0f)
     var lastSec: Float = -1f
     var lastText: String = ""
+}
+
+internal fun wrapMarqueeOffset(
+    offsetPx: Float,
+    containerWidthPx: Float,
+    textWidthPx: Float
+): Float {
+    if (containerWidthPx <= 0f || textWidthPx <= 0f) return 0f
+    val span = containerWidthPx + textWidthPx
+    if (span <= 0f) return 0f
+    var wrapped = offsetPx
+    while (wrapped < -textWidthPx) {
+        wrapped += span
+    }
+    while (wrapped > containerWidthPx) {
+        wrapped -= span
+    }
+    return wrapped
 }
 
 @Composable
 internal fun SmoothLiveMarqueeCaption(
     text: String,
     textScale: FullScreenTextScale,
+    marqueeSpeed: MarqueeSpeed,
+    isPaused: Boolean,
     availableWidthPx: Int,
-    availableHeightPx: Int
+    availableHeightPx: Int,
+    onTouchHoldingChange: (Boolean) -> Unit,
+    onTapTogglePause: () -> Unit
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
 
+    val availableWidthDp = with(density) { availableWidthPx.coerceAtLeast(1).toDp().value }
     val availableHeightDp = with(density) { availableHeightPx.coerceAtLeast(1).toDp().value }
-    val marqueeFontSp = (availableHeightDp * textScale.marqueeHeightFraction).coerceIn(56f, 240f)
+    val effectiveBasisDp = minOf(availableHeightDp, availableWidthDp * 1.15f)
+    val marqueeFontSp = (effectiveBasisDp * textScale.marqueeHeightFraction).coerceIn(56f, 360f)
     val lineHeightMultiplier = if (textScale == FullScreenTextScale.MAX) 1.0f else 1.05f
     val marqueeStyle: TextStyle = MaterialTheme.typography.displayLarge.copy(
         fontSize = marqueeFontSp.sp,
@@ -282,8 +333,13 @@ internal fun SmoothLiveMarqueeCaption(
     }
 
     val containerWidthPx = availableWidthPx.coerceAtLeast(1).toFloat()
-    val speedPxPerSec = with(density) { 114.dp.toPx() }
+    val speedPxPerSec = with(density) { (114f * marqueeSpeed.multiplier).dp.toPx() }
     val tracker = remember { MarqueeScrollTracker() }
+    var isHoldingLocally by remember { mutableFloatStateOf(0f) }
+
+    val latestPaused by rememberUpdatedState(isPaused)
+    val latestOnHoldChange by rememberUpdatedState(onTouchHoldingChange)
+    val latestOnTapToggle by rememberUpdatedState(onTapTogglePause)
 
     val infiniteTransition = rememberInfiniteTransition(label = "fullscreen_marquee_clock")
     val elapsedSeconds by infiniteTransition.animateFloat(
@@ -303,7 +359,59 @@ internal fun SmoothLiveMarqueeCaption(
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
-            .ledPixelMaskOverlay(enabled = true),
+            .ledPixelMaskOverlay(enabled = true)
+            .pointerInput(containerWidthPx, textWidthPx) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTimeMs = down.uptimeMillis
+                    var lastTimeMs = downTimeMs
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var didDrag = false
+                    var finishedCleanly = false
+
+                    isHoldingLocally = 1f
+                    latestOnHoldChange(true)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val activeChange = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            lastTimeMs = activeChange.uptimeMillis
+                            if (!activeChange.pressed) {
+                                finishedCleanly = true
+                                break
+                            }
+                            val delta = activeChange.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (!didDrag && (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop)) {
+                                didDrag = true
+                            }
+                            if (didDrag && abs(delta.x) > 0f) {
+                                activeChange.consume()
+                                tracker.initialized = true
+                                tracker.offsetPx = wrapMarqueeOffset(
+                                    offsetPx = tracker.offsetPx + delta.x,
+                                    containerWidthPx = containerWidthPx,
+                                    textWidthPx = textWidthPx
+                                )
+                            }
+                        }
+                    } finally {
+                        isHoldingLocally = 0f
+                        latestOnHoldChange(false)
+                    }
+
+                    val holdDurationMs = lastTimeMs - downTimeMs
+                    if (finishedCleanly && !didDrag && holdDurationMs < 350L) {
+                        latestOnTapToggle()
+                    }
+                }
+            }
+            .testTag("fullscreen_marquee_interactive_area"),
         contentAlignment = Alignment.CenterStart
     ) {
         Text(
@@ -313,23 +421,33 @@ internal fun SmoothLiveMarqueeCaption(
             softWrap = false,
             modifier = Modifier
                 .wrapContentWidth(unbounded = true, align = Alignment.Start)
-                .graphicsLayer {
+                .offset {
                     val currentSec = elapsedSeconds
                     if (!tracker.initialized || (tracker.lastText != text && !isLiveTextContinuation(tracker.lastText, text))) {
-                        tracker.offsetPx = containerWidthPx * 0.35f
+                        tracker.offsetPx = containerWidthPx * 0.25f
                         tracker.initialized = true
-                    } else if (tracker.lastSec >= 0f && text.isNotBlank() && textWidthPx > 0f) {
+                    } else if (
+                        !latestPaused &&
+                        isHoldingLocally == 0f &&
+                        tracker.lastSec >= 0f &&
+                        text.isNotBlank() &&
+                        textWidthPx > 0f
+                    ) {
                         val dtSec = if (currentSec >= tracker.lastSec) {
                             currentSec - tracker.lastSec
                         } else {
                             (60f - tracker.lastSec) + currentSec
                         }.coerceIn(0f, 0.1f)
                         val nextOffset = tracker.offsetPx - speedPxPerSec * dtSec
-                        tracker.offsetPx = if (nextOffset < -textWidthPx) containerWidthPx else nextOffset
+                        tracker.offsetPx = wrapMarqueeOffset(
+                            offsetPx = nextOffset,
+                            containerWidthPx = containerWidthPx,
+                            textWidthPx = textWidthPx
+                        )
                     }
                     tracker.lastSec = currentSec
                     tracker.lastText = text
-                    translationX = tracker.offsetPx
+                    IntOffset(tracker.offsetPx.roundToInt(), 0)
                 }
                 .testTag("fullscreen_translated_text")
         )

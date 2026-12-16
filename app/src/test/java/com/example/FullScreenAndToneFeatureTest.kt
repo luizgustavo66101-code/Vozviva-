@@ -3,13 +3,21 @@ package com.example
 import android.Manifest
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
@@ -27,6 +35,7 @@ import com.example.ui.TranslationViewModel
 import com.example.ui.components.FloatingCaptionCard
 import com.example.ui.components.FullScreenCaptionOverlay
 import com.example.ui.components.FullScreenDisplayData
+import com.example.ui.components.wrapMarqueeOffset
 import com.example.ui.theme.VozVivaTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -142,7 +151,7 @@ class FullScreenAndToneFeatureTest {
     }
 
     @Test
-    fun `fullscreen display stays static in portrait, activates marquee automatically at 90 and 270, speaks, and closes`() {
+    fun `fullscreen stage covers 100 percent of screen without rotate button, exposes interactive marquee, speed, pause, and drag`() {
         var speakCalls = 0
         var stopCalls = 0
         var dismissedCalls = 0
@@ -171,28 +180,42 @@ class FullScreenAndToneFeatureTest {
         }
 
         composeTestRule.onNodeWithTag("fullscreen_caption_overlay").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Girar · 0°").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_rotate_button").assertDoesNotExist()
         composeTestRule.onNodeWithText("I need to go to the airport right now").assertIsDisplayed()
         composeTestRule.onNodeWithText("Preciso ir para o aeroporto").assertIsDisplayed()
-        // Portrait (0°): Letreiro toggle is hidden and mic button is absent when not voice-live
-        composeTestRule.onNodeWithTag("fullscreen_marquee_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("fullscreen_mic_button").assertDoesNotExist()
 
-        val portraitStageSize = composeTestRule.onNodeWithTag("fullscreen_presentation_stage")
+        // Stage covers the entire overlay edge-to-edge (no limited outer card)
+        val overlaySize = composeTestRule.onNodeWithTag("fullscreen_caption_overlay")
             .fetchSemanticsNode().size
-        assertTrue(portraitStageSize.height > portraitStageSize.width)
+        val stageSize = composeTestRule.onNodeWithTag("fullscreen_presentation_stage")
+            .fetchSemanticsNode().size
+        assertEquals(overlaySize.width, stageSize.width)
+        assertEquals(overlaySize.height, stageSize.height)
 
-        // 0° -> 90°: stage swaps dimensions to landscape and activates Letreiro automatically
-        composeTestRule.onNodeWithTag("fullscreen_rotate_button").performClick()
+        // Toggle Letreiro manually in portrait and verify speed + pause + size + touch scrub
+        composeTestRule.onNodeWithTag("fullscreen_marquee_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Girar · 90°").assertIsDisplayed()
-        val landscape90Size = composeTestRule.onNodeWithTag("fullscreen_presentation_stage")
-            .fetchSemanticsNode().size
-        assertTrue(landscape90Size.width > landscape90Size.height)
-        composeTestRule.onNodeWithTag("fullscreen_marquee_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("fullscreen_translated_text").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_marquee_interactive_area").assertIsDisplayed()
 
-        // Size button cycles M -> G -> MAX -> M and enlarges rotated marquee text height
+        // Speed cycles 1x -> 1.5x -> 2x -> 0.5x -> 1x
+        composeTestRule.onNodeWithTag("fullscreen_speed_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1x").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_speed_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1.5x").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_speed_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2x").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_speed_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("0.5x").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_speed_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1x").assertIsDisplayed()
+
+        // Size button cycles M -> G -> MAX -> M and enlarges marquee text height
         composeTestRule.onNodeWithTag("fullscreen_size_button").assertIsDisplayed()
         composeTestRule.onNodeWithText("M").assertIsDisplayed()
         val mediumTextHeight = composeTestRule.onNodeWithTag("fullscreen_translated_text")
@@ -213,34 +236,35 @@ class FullScreenAndToneFeatureTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("M").assertIsDisplayed()
 
-        // Tap Letreiro to pause scrolling while keeping landscape presentation
-        composeTestRule.onNodeWithTag("fullscreen_marquee_button").performClick()
+        // Play/Pause button toggles Paused badge cleanly
+        composeTestRule.onNodeWithTag("fullscreen_play_pause_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("fullscreen_translated_text").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_marquee_status_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Pausado").assertIsDisplayed()
 
-        // 90° -> 180°: returns to portrait upside-down static reading (no Letreiro button)
-        composeTestRule.onNodeWithTag("fullscreen_rotate_button").performClick()
+        // Tap on interactive marquee area unpauses, and swipe moves text position while paused
+        composeTestRule.onNodeWithTag("fullscreen_marquee_interactive_area").performTouchInput { click() }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Girar · 180°").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("fullscreen_marquee_button").assertDoesNotExist()
-        val upsideDownSize = composeTestRule.onNodeWithTag("fullscreen_presentation_stage")
-            .fetchSemanticsNode().size
-        assertTrue(upsideDownSize.height > upsideDownSize.width)
+        composeTestRule.onNodeWithTag("fullscreen_marquee_status_badge").assertDoesNotExist()
 
-        // 180° -> 270°: landscape again, Letreiro automatically re-enabled
-        composeTestRule.onNodeWithTag("fullscreen_rotate_button").performClick()
+        composeTestRule.onNodeWithTag("fullscreen_play_pause_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Girar · 270°").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("fullscreen_marquee_button").assertIsDisplayed()
-        val landscape270Size = composeTestRule.onNodeWithTag("fullscreen_presentation_stage")
-            .fetchSemanticsNode().size
-        assertTrue(landscape270Size.width > landscape270Size.height)
+        val leftBeforeDrag = composeTestRule.onNodeWithTag("fullscreen_translated_text")
+            .fetchSemanticsNode().boundsInRoot.left
+        composeTestRule.onNodeWithTag("fullscreen_marquee_interactive_area").performTouchInput {
+            swipeRight(startX = 80f, endX = 320f, durationMillis = 180L)
+        }
+        composeTestRule.waitForIdle()
+        val leftAfterDrag = composeTestRule.onNodeWithTag("fullscreen_translated_text")
+            .fetchSemanticsNode().boundsInRoot.left
+        assertTrue(
+            "Expected horizontal drag to shift marquee position ($leftBeforeDrag -> $leftAfterDrag)",
+            leftAfterDrag != leftBeforeDrag
+        )
 
-        // 270° -> 0°
-        composeTestRule.onNodeWithTag("fullscreen_rotate_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Girar · 0°").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("fullscreen_marquee_button").assertDoesNotExist()
+        // Wrap math sanity check for forward/reverse scrubbing
+        assertEquals(599f, wrapMarqueeOffset(-451f, containerWidthPx = 600f, textWidthPx = 450f), 0.5f)
+        assertEquals(-449f, wrapMarqueeOffset(601f, containerWidthPx = 600f, textWidthPx = 450f), 0.5f)
 
         composeTestRule.onNodeWithTag("fullscreen_speak_button").performClick()
         assertEquals(1, speakCalls)
@@ -253,6 +277,32 @@ class FullScreenAndToneFeatureTest {
         }
         composeTestRule.waitForIdle()
         assertEquals(2, dismissedCalls)
+    }
+
+    @Test
+    fun `fullscreen automatically activates marquee when device enters natural landscape orientation`() {
+        composeTestRule.setContent {
+            VozVivaTheme {
+                Box(modifier = Modifier.size(width = 800.dp, height = 380.dp)) {
+                    FullScreenCaptionOverlay(
+                        data = FullScreenDisplayData(
+                            originalText = "Bom dia a todos",
+                            translatedText = "Good morning everyone",
+                            targetLanguageCode = "en-US"
+                        ),
+                        isSpeakingTts = false,
+                        onSpeakTranslation = {},
+                        onStopSpeaking = {},
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("fullscreen_marquee_interactive_area").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_speed_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_play_pause_button").assertIsDisplayed()
     }
 
     @Test
@@ -290,8 +340,8 @@ class FullScreenAndToneFeatureTest {
         assertEquals(1, micToggleCount)
         composeTestRule.onNodeWithText("Ao vivo").assertIsDisplayed()
 
-        // Rotate to 90° and stream live words progressively into the Letreiro
-        composeTestRule.onNodeWithTag("fullscreen_rotate_button").performClick()
+        // Activate Letreiro and stream live words progressively
+        composeTestRule.onNodeWithTag("fullscreen_marquee_button").performClick()
         composeTestRule.runOnUiThread {
             originalState.value = "Bem-vindos"
             translatedState.value = "Welcome"
@@ -374,9 +424,9 @@ class FullScreenAndToneFeatureTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("fullscreen_caption_overlay").assertIsDisplayed()
         composeTestRule.onNodeWithTag("fullscreen_mic_button").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("fullscreen_rotate_button").performClick()
+        composeTestRule.onNodeWithTag("fullscreen_marquee_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("fullscreen_marquee_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fullscreen_marquee_interactive_area").assertIsDisplayed()
         composeTestRule.onNodeWithTag("fullscreen_translated_text").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("fullscreen_close_button").performClick()

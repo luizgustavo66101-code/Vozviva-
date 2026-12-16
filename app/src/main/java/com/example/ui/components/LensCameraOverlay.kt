@@ -18,6 +18,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +41,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -66,8 +68,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 private const val TAG = "LensCameraOverlay"
+private const val LIVE_OCR_INTERVAL_MS = 220L
+private const val EMPTY_FRAME_HOLD_LIMIT = 2
 private val LensHighlightCyan = Color(0xFF5AC8FA)
 
 @Composable
@@ -138,6 +144,9 @@ fun LensCameraOverlay(
         var activeProvider: ProcessCameraProvider? = null
         var activeImageAnalysis: ImageAnalysis? = null
         var disposed = false
+        val isAnalyzingFrame = AtomicBoolean(false)
+        val lastAnalysisAtMs = AtomicLong(0L)
+        var consecutiveEmptyFrames = 0
 
         liveDetectedRegions = emptyList()
         livePreviewSnippet = ""
@@ -184,33 +193,59 @@ fun LensCameraOverlay(
                                     imageProxy.close()
                                     return@setAnalyzer
                                 }
-                                val viewW = previewWidthPx
-                                val viewH = previewHeightPx
-                                if (viewW <= 0 || viewH <= 0) {
+                                val nowMs = System.currentTimeMillis()
+                                val elapsed = nowMs - lastAnalysisAtMs.get()
+                                if (elapsed < LIVE_OCR_INTERVAL_MS || !isAnalyzingFrame.compareAndSet(false, true)) {
                                     imageProxy.close()
                                     return@setAnalyzer
                                 }
-                                liveTextRecognizer.analyzeImageProxy(imageProxy) { frame ->
-                                    val mappedRegions = frame.blocks.mapNotNull { block ->
-                                        LensOverlayGeometry.mapImageRectToNormalizedViewRect(
-                                            boundingBox = block.boundingBox,
-                                            imageWidth = frame.imageWidth,
-                                            imageHeight = frame.imageHeight,
-                                            rotationDegrees = frame.rotationDegrees,
-                                            viewWidth = viewW,
-                                            viewHeight = viewH,
-                                            isFrontCamera = isFrontCamera
-                                        )?.copy(text = block.text)
-                                    }
-                                    val snippet = LensOverlayGeometry.buildPreviewSnippet(
-                                        mappedRegions.map { it.text }
-                                    )
-                                    mainExecutor.execute {
-                                        if (!disposed) {
-                                            liveDetectedRegions = mappedRegions
-                                            livePreviewSnippet = snippet
+                                val viewW = previewWidthPx
+                                val viewH = previewHeightPx
+                                if (viewW <= 0 || viewH <= 0) {
+                                    isAnalyzingFrame.set(false)
+                                    imageProxy.close()
+                                    return@setAnalyzer
+                                }
+                                lastAnalysisAtMs.set(nowMs)
+                                try {
+                                    liveTextRecognizer.analyzeImageProxy(imageProxy) { frame ->
+                                        isAnalyzingFrame.set(false)
+                                        val mappedRegions = frame.blocks.mapNotNull { block ->
+                                            LensOverlayGeometry.mapImageRectToNormalizedViewRect(
+                                                boundingBox = block.boundingBox,
+                                                imageWidth = frame.imageWidth,
+                                                imageHeight = frame.imageHeight,
+                                                rotationDegrees = frame.rotationDegrees,
+                                                viewWidth = viewW,
+                                                viewHeight = viewH,
+                                                isFrontCamera = isFrontCamera
+                                            )?.copy(text = block.text)
+                                        }
+                                        val clustered = LensOverlayGeometry.filterAndClusterRegions(mappedRegions)
+                                        mainExecutor.execute {
+                                            if (disposed) return@execute
+                                            if (clustered.isEmpty()) {
+                                                consecutiveEmptyFrames++
+                                                if (consecutiveEmptyFrames >= EMPTY_FRAME_HOLD_LIMIT) {
+                                                    liveDetectedRegions = emptyList()
+                                                    livePreviewSnippet = ""
+                                                }
+                                            } else {
+                                                consecutiveEmptyFrames = 0
+                                                val stabilized = LensOverlayGeometry.stabilizeRegions(
+                                                    previous = liveDetectedRegions,
+                                                    incoming = clustered
+                                                )
+                                                liveDetectedRegions = stabilized
+                                                livePreviewSnippet = LensOverlayGeometry.buildPreviewSnippet(
+                                                    stabilized.map { it.text }
+                                                )
+                                            }
                                         }
                                     }
+                                } catch (t: Throwable) {
+                                    isAnalyzingFrame.set(false)
+                                    Log.w(TAG, "Analyzer scheduling error", t)
                                 }
                             }
                         }
@@ -343,6 +378,7 @@ fun LensCameraOverlay(
                     if (displayedRegions.isNotEmpty()) {
                         LiveTextHighlightOverlay(
                             regions = displayedRegions,
+                            onTapRegion = triggerCapture,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("lens_live_text_overlay")
@@ -681,13 +717,29 @@ fun LensCameraOverlay(
 @Composable
 private fun LiveTextHighlightOverlay(
     regions: List<NormalizedTextRegion>,
+    onTapRegion: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val pad = 4.dp.toPx()
-        val radius = 8.dp.toPx()
-        val borderStrokeWidth = 1.75.dp.toPx()
-        val accentStrokeWidth = 2.5.dp.toPx()
+    Canvas(
+        modifier = modifier.pointerInput(regions, onTapRegion) {
+            detectTapGestures { offset ->
+                if (size.width <= 0 || size.height <= 0) return@detectTapGestures
+                val nx = offset.x / size.width.toFloat()
+                val ny = offset.y / size.height.toFloat()
+                val hitPadding = 0.02f
+                val hit = regions.any { r ->
+                    nx in (r.left - hitPadding)..(r.right + hitPadding) &&
+                        ny in (r.top - hitPadding)..(r.bottom + hitPadding)
+                }
+                if (hit) {
+                    onTapRegion()
+                }
+            }
+        }
+    ) {
+        val pad = 5.dp.toPx()
+        val radius = 10.dp.toPx()
+        val borderStrokeWidth = 1.35.dp.toPx()
 
         regions.forEach { region ->
             val left = (region.left * size.width - pad).coerceIn(0f, size.width)
@@ -697,35 +749,24 @@ private fun LiveTextHighlightOverlay(
             val rectWidth = right - left
             val rectHeight = bottom - top
 
-            if (rectWidth > 4f && rectHeight > 4f) {
+            if (rectWidth > 8f && rectHeight > 8f) {
                 val topLeft = Offset(left, top)
                 val rectSize = Size(rectWidth, rectHeight)
                 val cornerRadius = CornerRadius(radius, radius)
 
                 drawRoundRect(
-                    color = AppleBlue.copy(alpha = 0.20f),
+                    color = AppleBlue.copy(alpha = 0.14f),
                     topLeft = topLeft,
                     size = rectSize,
                     cornerRadius = cornerRadius
                 )
                 drawRoundRect(
-                    color = LensHighlightCyan.copy(alpha = 0.90f),
+                    color = LensHighlightCyan.copy(alpha = 0.78f),
                     topLeft = topLeft,
                     size = rectSize,
                     cornerRadius = cornerRadius,
                     style = Stroke(width = borderStrokeWidth)
                 )
-
-                val bracketLen = minOf(12.dp.toPx(), rectWidth * 0.25f, rectHeight * 0.35f)
-                if (bracketLen >= 4f) {
-                    val accentColor = Color.White.copy(alpha = 0.95f)
-                    // Top-left accent
-                    drawLine(accentColor, Offset(left, top + bracketLen), Offset(left, top), accentStrokeWidth, StrokeCap.Round)
-                    drawLine(accentColor, Offset(left, top), Offset(left + bracketLen, top), accentStrokeWidth, StrokeCap.Round)
-                    // Bottom-right accent
-                    drawLine(accentColor, Offset(right - bracketLen, bottom), Offset(right, bottom), accentStrokeWidth, StrokeCap.Round)
-                    drawLine(accentColor, Offset(right, bottom), Offset(right, bottom - bracketLen), accentStrokeWidth, StrokeCap.Round)
-                }
             }
         }
     }
@@ -737,14 +778,18 @@ private fun LensFramingReticle(
     modifier: Modifier = Modifier
 ) {
     val reticleColor by animateColorAsState(
-        targetValue = if (isTextDetected) LensHighlightCyan else Color.White.copy(alpha = 0.78f),
-        animationSpec = tween(durationMillis = 220),
+        targetValue = if (isTextDetected) {
+            LensHighlightCyan.copy(alpha = 0.24f)
+        } else {
+            Color.White.copy(alpha = 0.72f)
+        },
+        animationSpec = tween(durationMillis = 260),
         label = "reticleColor"
     )
 
     Canvas(modifier = modifier) {
-        val cornerLen = 28.dp.toPx().coerceAtMost(size.minDimension * 0.22f)
-        val stroke = (if (isTextDetected) 3.5.dp else 3.dp).toPx()
+        val cornerLen = 26.dp.toPx().coerceAtMost(size.minDimension * 0.20f)
+        val stroke = 2.75.dp.toPx()
         val w = size.width
         val h = size.height
 

@@ -1,13 +1,15 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -17,7 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
@@ -27,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -50,17 +53,15 @@ data class FullScreenDisplayData(
 private object FullScreenDisplayPalette {
     val DeepBackdrop = Color(0xFF07090D)
     val MarqueeBackdrop = Color(0xFF020306)
-    val StageSurface = Color(0xFF10141D)
-    val MarqueeStageSurface = Color(0xFF04060A)
-    val StageBorder = Color(0x28FFFFFF)
+    val StageBorder = Color(0x30FFFFFF)
     val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFFA8B3C5)
-    val PillSurface = Color(0x16FFFFFF)
-    val SubtleControlSurface = Color(0x1EFFFFFF)
-    val SubtleControlBorder = Color(0x30FFFFFF)
-    val ActiveControlSurface = Color(0x2E0A84FF)
-    val ActiveSubtleSurface = Color(0x36FFFFFF)
-    val ActiveSubtleBorder = Color(0x88FFFFFF)
+    val PillSurface = Color(0x660B111C)
+    val SubtleControlSurface = Color(0x7A111826)
+    val SubtleControlBorder = Color(0x36FFFFFF)
+    val ActiveControlSurface = Color(0x8C0A3A6E)
+    val ActiveSubtleSurface = Color(0x991E2A3D)
+    val ActiveSubtleBorder = Color(0x99FFFFFF)
     val CyanAccent = Color(0xFF69DFFF)
 }
 
@@ -78,20 +79,11 @@ fun FullScreenCaptionOverlay(
 ) {
     BackHandler(onBack = onDismiss)
 
-    var rotationQuarterTurns by remember { mutableIntStateOf(0) }
+    var isMarqueeEnabled by remember { mutableStateOf(false) }
     var isMarqueePausedByUser by remember { mutableStateOf(false) }
+    var isMarqueeTouchHolding by remember { mutableStateOf(false) }
+    var marqueeSpeed by remember { mutableStateOf(MarqueeSpeed.NORMAL) }
     var textScale by remember { mutableStateOf(FullScreenTextScale.MEDIUM) }
-
-    val normalizedQuarterTurns = rotationQuarterTurns % 4
-    val displayAngleDegrees = normalizedQuarterTurns * 90
-    val isRotated = displayAngleDegrees != 0
-    val isQuarterTurnRotated = normalizedQuarterTurns % 2 == 1
-
-    val animatedRotation by animateFloatAsState(
-        targetValue = rotationQuarterTurns * 90f,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        label = "fullscreen_stage_rotation"
-    )
 
     val targetLangInfo = remember(data.targetLanguageCode) {
         AvailableLanguages.find(data.targetLanguageCode)
@@ -103,15 +95,16 @@ fun FullScreenCaptionOverlay(
             .testTag("fullscreen_caption_overlay")
     ) {
         val outerIsLandscape = maxWidth > maxHeight
-        val isLandscapeStage = isQuarterTurnRotated || outerIsLandscape
+        val isCompactHeight = maxHeight < 430.dp
 
-        LaunchedEffect(isLandscapeStage) {
-            if (!isLandscapeStage) {
-                isMarqueePausedByUser = false
-            }
+        LaunchedEffect(outerIsLandscape) {
+            isMarqueeEnabled = outerIsLandscape
+            isMarqueePausedByUser = false
+            isMarqueeTouchHolding = false
         }
 
-        val isMarqueeActive = isLandscapeStage && !isMarqueePausedByUser
+        val isMarqueeActive = isMarqueeEnabled
+        val isPlaybackPaused = isMarqueePausedByUser || isMarqueeTouchHolding
 
         val stageText = remember(data.translatedText, isMarqueeActive) {
             if (isMarqueeActive) {
@@ -121,144 +114,196 @@ fun FullScreenCaptionOverlay(
             }
         }
 
+        val stageBrush = remember(isMarqueeActive) {
+            if (isMarqueeActive) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        FullScreenDisplayPalette.MarqueeBackdrop,
+                        Color(0xFF04070D),
+                        FullScreenDisplayPalette.MarqueeBackdrop
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        FullScreenDisplayPalette.DeepBackdrop,
+                        Color(0xFF0D121C),
+                        FullScreenDisplayPalette.DeepBackdrop
+                    )
+                )
+            }
+        }
+
+        // True edge-to-edge full-screen LED stage (zero outer card/margins)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    if (isMarqueeActive) {
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                FullScreenDisplayPalette.MarqueeBackdrop,
-                                FullScreenDisplayPalette.MarqueeBackdrop
+                .background(stageBrush)
+                .ledMatrixStageBackdrop(isMarqueeActive = isMarqueeActive)
+                .testTag("fullscreen_presentation_stage")
+        ) {
+            // Main full-bleed stage canvas
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (!isMarqueeActive || stageText.isBlank()) {
+                            val horizPad = if (isCompactHeight) 20.dp else 24.dp
+                            Modifier.padding(
+                                start = horizPad,
+                                end = horizPad,
+                                top = if (isCompactHeight) 66.dp else 78.dp,
+                                bottom = when {
+                                    isMarqueeActive -> 74.dp
+                                    data.originalText.isNotBlank() && !isCompactHeight -> 148.dp
+                                    data.originalText.isNotBlank() -> 118.dp
+                                    else -> 88.dp
+                                }
                             )
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                FullScreenDisplayPalette.DeepBackdrop,
-                                Color(0xFF0C1018),
-                                FullScreenDisplayPalette.DeepBackdrop
-                            )
+                        } else {
+                            Modifier
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val availableWidthPx = constraints.maxWidth
+                val availableHeightPx = constraints.maxHeight
+
+                when {
+                    stageText.isBlank() -> {
+                        LiveEmptyPrompt(
+                            isMicListening = isMicListening,
+                            isVoiceLiveSupported = isVoiceLiveSupported
                         )
                     }
-                )
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    isMarqueeActive -> {
+                        SmoothLiveMarqueeCaption(
+                            text = stageText,
+                            textScale = textScale,
+                            marqueeSpeed = marqueeSpeed,
+                            isPaused = isMarqueePausedByUser,
+                            availableWidthPx = availableWidthPx,
+                            availableHeightPx = availableHeightPx,
+                            onTouchHoldingChange = { holding -> isMarqueeTouchHolding = holding },
+                            onTapTogglePause = { isMarqueePausedByUser = !isMarqueePausedByUser }
+                        )
+                    }
+                    else -> {
+                        AutoFitStaticCaption(
+                            text = stageText,
+                            textScale = textScale,
+                            availableWidthPx = availableWidthPx,
+                            availableHeightPx = availableHeightPx,
+                            isMicListening = isMicListening
+                        )
+                    }
+                }
+            }
+
+            // Floating translucent Top HUD (status bar & cutout safe insets only on HUD)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Fixed Owner Utility Bar: Rotate (0/90/180/270), Letreiro (only when horizontal), Close
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (isRotated) {
-                                FullScreenDisplayPalette.ActiveControlSurface
+                    StageLanguageAndLivePill(
+                        flagEmoji = targetLangInfo.flagEmoji,
+                        languageName = targetLangInfo.nativeName.ifBlank { targetLangInfo.displayName },
+                        isMicListening = isMicListening
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isMarqueeActive) {
+                            FullScreenDisplayPalette.ActiveControlSurface
+                        } else {
+                            FullScreenDisplayPalette.PillSurface
+                        },
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (isMarqueeActive) {
+                                AppleBlue.copy(alpha = 0.72f)
                             } else {
-                                FullScreenDisplayPalette.PillSurface
-                            },
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (isRotated) {
-                                    AppleBlue.copy(alpha = 0.6f)
-                                } else {
-                                    FullScreenDisplayPalette.StageBorder
-                                }
-                            ),
-                            onClick = { rotationQuarterTurns += 1 },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("fullscreen_rotate_button")
+                                FullScreenDisplayPalette.StageBorder
+                            }
+                        ),
+                        onClick = {
+                            isMarqueeEnabled = !isMarqueeEnabled
+                            isMarqueePausedByUser = false
+                            isMarqueeTouchHolding = false
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("fullscreen_marquee_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ScreenRotation,
-                                    contentDescription = stringResource(R.string.fullscreen_display_rotate_desc),
-                                    tint = if (isRotated) {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = stringResource(R.string.fullscreen_display_marquee_desc),
+                                tint = if (isMarqueeActive) {
+                                    FullScreenDisplayPalette.CyanAccent
+                                } else {
+                                    FullScreenDisplayPalette.TextPrimary
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.fullscreen_display_marquee_label),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = if (isMarqueeActive) {
                                         FullScreenDisplayPalette.CyanAccent
                                     } else {
                                         FullScreenDisplayPalette.TextPrimary
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "${stringResource(R.string.fullscreen_display_rotate_label)} · ${displayAngleDegrees}°",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp,
-                                        color = if (isRotated) {
-                                            FullScreenDisplayPalette.CyanAccent
-                                        } else {
-                                            FullScreenDisplayPalette.TextPrimary
-                                        }
-                                    )
-                                )
-                            }
-                        }
-
-                        if (isLandscapeStage) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (isMarqueeActive) {
-                                    FullScreenDisplayPalette.ActiveControlSurface
-                                } else {
-                                    FullScreenDisplayPalette.PillSurface
-                                },
-                                border = BorderStroke(
-                                    0.8.dp,
-                                    if (isMarqueeActive) {
-                                        AppleBlue.copy(alpha = 0.6f)
-                                    } else {
-                                        FullScreenDisplayPalette.StageBorder
                                     }
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AnimatedVisibility(
+                        visible = isMarqueeActive && stageText.isNotBlank() && isPlaybackPaused,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(150))
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x991C273A),
+                            border = BorderStroke(0.8.dp, FullScreenDisplayPalette.CyanAccent.copy(alpha = 0.65f)),
+                            modifier = Modifier.testTag("fullscreen_marquee_status_badge")
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (isMarqueeTouchHolding) R.string.fullscreen_marquee_holding_badge
+                                    else R.string.fullscreen_marquee_paused_badge
                                 ),
-                                onClick = { isMarqueePausedByUser = !isMarqueePausedByUser },
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("fullscreen_marquee_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.SwapHoriz,
-                                        contentDescription = stringResource(R.string.fullscreen_display_marquee_desc),
-                                        tint = if (isMarqueeActive) {
-                                            FullScreenDisplayPalette.CyanAccent
-                                        } else {
-                                            FullScreenDisplayPalette.TextPrimary
-                                        },
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.fullscreen_display_marquee_label),
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
-                                            color = if (isMarqueeActive) {
-                                                FullScreenDisplayPalette.CyanAccent
-                                            } else {
-                                                FullScreenDisplayPalette.TextPrimary
-                                            }
-                                        )
-                                    )
-                                }
-                            }
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = FullScreenDisplayPalette.CyanAccent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                ),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
                         }
                     }
 
@@ -278,237 +323,119 @@ fun FullScreenCaptionOverlay(
                         )
                     }
                 }
+            }
 
-                // Multi-Angle High-Contrast LED Presentation Stage with Layout Swapping at 90°/270°
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val effectiveStageWidth = if (isQuarterTurnRotated) maxHeight else maxWidth
-                    val effectiveStageHeight = if (isQuarterTurnRotated) maxWidth else maxHeight
-                    val isCompactHeight = effectiveStageHeight < 430.dp
-                    val isMaxMarquee = isMarqueeActive && textScale == FullScreenTextScale.MAX
-
+            // Floating translucent Bottom HUD (navigation bar safe insets only on HUD)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isMarqueeActive && data.originalText.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(if (isMarqueeActive) 24.dp else 28.dp),
-                        color = if (isMarqueeActive) {
-                            FullScreenDisplayPalette.MarqueeStageSurface
-                        } else {
-                            FullScreenDisplayPalette.StageSurface
-                        },
-                        border = BorderStroke(
-                            width = if (isMarqueeActive) 1.2.dp else 1.dp,
-                            color = if (isMarqueeActive) {
-                                AppleBlue.copy(alpha = 0.48f)
-                            } else {
-                                FullScreenDisplayPalette.StageBorder
-                            }
-                        ),
-                        modifier = Modifier
-                            .layout { measurable, constraints ->
-                                val canSwap = isQuarterTurnRotated &&
-                                    constraints.hasBoundedWidth &&
-                                    constraints.hasBoundedHeight
-                                val stageConstraints = if (canSwap) {
-                                    constraints.copy(
-                                        minWidth = constraints.minHeight,
-                                        maxWidth = constraints.maxHeight,
-                                        minHeight = constraints.minWidth,
-                                        maxHeight = constraints.maxWidth
-                                    )
-                                } else {
-                                    constraints
-                                }
-                                val placeable = measurable.measure(stageConstraints)
-                                val layoutWidth = if (canSwap) placeable.height else placeable.width
-                                val layoutHeight = if (canSwap) placeable.width else placeable.height
-                                layout(layoutWidth, layoutHeight) {
-                                    val offsetX = (layoutWidth - placeable.width) / 2
-                                    val offsetY = (layoutHeight - placeable.height) / 2
-                                    placeable.placeWithLayer(x = offsetX, y = offsetY) {
-                                        rotationZ = animatedRotation
-                                    }
-                                }
-                            }
-                            .fillMaxSize()
-                            .testTag("fullscreen_presentation_stage")
+                        shape = RoundedCornerShape(16.dp),
+                        color = FullScreenDisplayPalette.PillSurface,
+                        border = BorderStroke(0.75.dp, FullScreenDisplayPalette.StageBorder),
+                        modifier = Modifier.widthIn(max = 620.dp)
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .ledMatrixStageBackdrop(isMarqueeActive = isMarqueeActive)
-                                .padding(
-                                    horizontal = if (isMarqueeActive) 14.dp else if (isCompactHeight) 18.dp else 22.dp,
-                                    vertical = when {
-                                        isMaxMarquee -> 6.dp
-                                        isMarqueeActive -> 10.dp
-                                        isCompactHeight -> 12.dp
-                                        else -> 18.dp
-                                    }
-                                ),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.SpaceBetween
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (!isMarqueeActive) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    StageLanguageAndLivePill(
-                                        flagEmoji = targetLangInfo.flagEmoji,
-                                        languageName = targetLangInfo.nativeName.ifBlank { targetLangInfo.displayName },
-                                        isMicListening = isMicListening
+                            if (!isCompactHeight) {
+                                Text(
+                                    text = stringResource(R.string.fullscreen_display_original_label),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.78f),
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 11.sp
                                     )
-                                }
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
                             }
-
-                            // Center Presentation Stage: Continuous LED Event Marquee OR Auto-Fit Static Typography
-                            BoxWithConstraints(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .padding(
-                                        vertical = when {
-                                            isMaxMarquee -> 0.dp
-                                            isMarqueeActive -> 2.dp
-                                            else -> 8.dp
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val availableWidthPx = constraints.maxWidth
-                                val availableHeightPx = constraints.maxHeight
-
-                                when {
-                                    stageText.isBlank() -> {
-                                        LiveEmptyPrompt(
-                                            isMicListening = isMicListening,
-                                            isVoiceLiveSupported = isVoiceLiveSupported
-                                        )
-                                    }
-                                    isMarqueeActive -> {
-                                        SmoothLiveMarqueeCaption(
-                                            text = stageText,
-                                            textScale = textScale,
-                                            availableWidthPx = availableWidthPx,
-                                            availableHeightPx = availableHeightPx
-                                        )
-                                    }
-                                    else -> {
-                                        AutoFitStaticCaption(
-                                            text = stageText,
-                                            textScale = textScale,
-                                            availableWidthPx = availableWidthPx,
-                                            availableHeightPx = availableHeightPx,
-                                            isMicListening = isMicListening
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Slim Footer: subtle original text (static mode only) + subtle monochrome Size / Mic / Speak controls
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(if (isMaxMarquee) 2.dp else 6.dp)
-                            ) {
-                                if (!isMarqueeActive && data.originalText.isNotBlank()) {
-                                    HorizontalDivider(
-                                        color = FullScreenDisplayPalette.StageBorder,
-                                        thickness = 0.8.dp
-                                    )
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        if (!isCompactHeight) {
-                                            Text(
-                                                text = stringResource(R.string.fullscreen_display_original_label),
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.72f),
-                                                    fontWeight = FontWeight.Medium,
-                                                    fontSize = 11.sp
-                                                )
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                        }
-                                        Text(
-                                            text = data.originalText,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                color = FullScreenDisplayPalette.TextSecondary,
-                                                fontSize = if (isCompactHeight) 12.sp else 13.sp,
-                                                lineHeight = if (isCompactHeight) 16.sp else 18.sp
-                                            ),
-                                            textAlign = TextAlign.Center,
-                                            maxLines = if (isCompactHeight) 1 else 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = if (isMarqueeActive) {
-                                        Arrangement.SpaceBetween
-                                    } else {
-                                        Arrangement.Center
-                                    }
-                                ) {
-                                    if (isMarqueeActive) {
-                                        StageLanguageAndLivePill(
-                                            flagEmoji = targetLangInfo.flagEmoji,
-                                            languageName = targetLangInfo.nativeName.ifBlank { targetLangInfo.displayName },
-                                            isMicListening = isMicListening
-                                        )
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        SubtleStageSizeButton(
-                                            label = stringResource(textScale.labelRes),
-                                            contentDescription = stringResource(R.string.fullscreen_display_size_desc),
-                                            isAmplified = textScale != FullScreenTextScale.MEDIUM,
-                                            onClick = { textScale = textScale.next() }
-                                        )
-
-                                        if (isVoiceLiveSupported && onToggleLiveMic != null) {
-                                            SubtleStageIconButton(
-                                                icon = Icons.Default.Mic,
-                                                contentDescription = stringResource(
-                                                    if (isMicListening) R.string.fullscreen_display_mic_stop_desc
-                                                    else R.string.fullscreen_display_mic_start_desc
-                                                ),
-                                                isActive = isMicListening,
-                                                enabled = true,
-                                                testTag = "fullscreen_mic_button",
-                                                onClick = onToggleLiveMic
-                                            )
-                                        }
-
-                                        SubtleStageIconButton(
-                                            icon = if (isSpeakingTts) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                                            contentDescription = stringResource(
-                                                if (isSpeakingTts) R.string.fullscreen_display_stop
-                                                else R.string.fullscreen_display_speak
-                                            ),
-                                            isActive = isSpeakingTts,
-                                            enabled = stageText.isNotBlank() || isSpeakingTts,
-                                            testTag = "fullscreen_speak_button",
-                                            onClick = {
-                                                if (isSpeakingTts) onStopSpeaking() else onSpeakTranslation()
-                                            }
-                                        )
-                                    }
-                                }
-                            }
+                            Text(
+                                text = data.originalText,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = FullScreenDisplayPalette.TextSecondary,
+                                    fontSize = if (isCompactHeight) 12.sp else 13.sp,
+                                    lineHeight = if (isCompactHeight) 16.sp else 18.sp
+                                ),
+                                textAlign = TextAlign.Center,
+                                maxLines = if (isCompactHeight) 1 else 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isMarqueeActive && stageText.isNotBlank()) {
+                        SubtleStageIconButton(
+                            icon = if (isMarqueePausedByUser) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            contentDescription = stringResource(
+                                if (isMarqueePausedByUser) R.string.fullscreen_marquee_play_desc
+                                else R.string.fullscreen_marquee_pause_desc
+                            ),
+                            isActive = isMarqueePausedByUser,
+                            enabled = true,
+                            testTag = "fullscreen_play_pause_button",
+                            onClick = { isMarqueePausedByUser = !isMarqueePausedByUser }
+                        )
+
+                        SubtleStagePillButton(
+                            label = stringResource(marqueeSpeed.labelRes),
+                            contentDescription = stringResource(R.string.fullscreen_speed_desc),
+                            leadingIcon = Icons.Default.Speed,
+                            isAmplified = marqueeSpeed != MarqueeSpeed.NORMAL,
+                            testTag = "fullscreen_speed_button",
+                            onClick = { marqueeSpeed = marqueeSpeed.next() }
+                        )
+                    }
+
+                    SubtleStagePillButton(
+                        label = stringResource(textScale.labelRes),
+                        contentDescription = stringResource(R.string.fullscreen_display_size_desc),
+                        isAmplified = textScale != FullScreenTextScale.MEDIUM,
+                        testTag = "fullscreen_size_button",
+                        onClick = { textScale = textScale.next() }
+                    )
+
+                    if (isVoiceLiveSupported && onToggleLiveMic != null) {
+                        SubtleStageIconButton(
+                            icon = Icons.Default.Mic,
+                            contentDescription = stringResource(
+                                if (isMicListening) R.string.fullscreen_display_mic_stop_desc
+                                else R.string.fullscreen_display_mic_start_desc
+                            ),
+                            isActive = isMicListening,
+                            enabled = true,
+                            testTag = "fullscreen_mic_button",
+                            onClick = onToggleLiveMic
+                        )
+                    }
+
+                    SubtleStageIconButton(
+                        icon = if (isSpeakingTts) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = stringResource(
+                            if (isSpeakingTts) R.string.fullscreen_display_stop
+                            else R.string.fullscreen_display_speak
+                        ),
+                        isActive = isSpeakingTts,
+                        enabled = stageText.isNotBlank() || isSpeakingTts,
+                        testTag = "fullscreen_speak_button",
+                        onClick = {
+                            if (isSpeakingTts) onStopSpeaking() else onSpeakTranslation()
+                        }
+                    )
                 }
             }
         }
@@ -527,9 +454,9 @@ private fun StageLanguageAndLivePill(
         border = BorderStroke(0.75.dp, FullScreenDisplayPalette.StageBorder)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(text = flagEmoji, fontSize = 14.sp)
             Text(
@@ -537,10 +464,11 @@ private fun StageLanguageAndLivePill(
                 style = MaterialTheme.typography.labelLarge.copy(
                     color = FullScreenDisplayPalette.TextSecondary,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 12.5.sp
+                    fontSize = 12.sp
                 ),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 128.dp)
             )
             if (isMicListening) {
                 LivePulseBadge()
@@ -583,11 +511,13 @@ private fun LivePulseBadge() {
 }
 
 @Composable
-private fun SubtleStageSizeButton(
+private fun SubtleStagePillButton(
     label: String,
     contentDescription: String,
     isAmplified: Boolean,
-    onClick: () -> Unit
+    testTag: String,
+    onClick: () -> Unit,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
     Box(
         modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
@@ -614,22 +544,35 @@ private fun SubtleStageSizeButton(
                 .semantics(mergeDescendants = true) {
                     this.contentDescription = contentDescription
                 }
-                .testTag("fullscreen_size_button")
+                .testTag(testTag)
         ) {
-            Box(
+            Row(
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = if (isAmplified) {
+                            FullScreenDisplayPalette.CyanAccent
+                        } else {
+                            FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.88f)
+                        },
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
-                        letterSpacing = 0.4.sp,
+                        letterSpacing = 0.3.sp,
                         color = if (isAmplified) {
                             FullScreenDisplayPalette.TextPrimary
                         } else {
-                            FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.88f)
+                            FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.90f)
                         }
                     )
                 )
@@ -678,8 +621,8 @@ private fun SubtleStageIconButton(
                     contentDescription = contentDescription,
                     tint = when {
                         !enabled -> FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.30f)
-                        isActive -> FullScreenDisplayPalette.TextPrimary
-                        else -> FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.85f)
+                        isActive -> FullScreenDisplayPalette.CyanAccent
+                        else -> FullScreenDisplayPalette.TextSecondary.copy(alpha = 0.88f)
                     },
                     modifier = Modifier.size(19.dp)
                 )

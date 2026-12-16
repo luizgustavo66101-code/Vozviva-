@@ -18,6 +18,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.FirebaseTranslationNaturalizer
 import com.example.data.ai.NaturalizationContextTurn
+import com.example.data.ai.NaturalizationOutcome
 import com.example.data.ai.NaturalizationRequest
 import com.example.data.local.AppDatabase
 import com.example.data.local.HistoryAppearancePreferences
@@ -752,5 +753,69 @@ class TranslationNaturalizationTest {
         ShadowLooper.idleMainLooper(350, java.util.concurrent.TimeUnit.MILLISECONDS)
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
         assertNull(viewModel.uiState.value.textTranslation.errorMessage)
+    }
+
+    @Test
+    fun `voice mode and chat dictation restore punctuated original from detailed AI naturalization without altering words`() {
+        val capturedDetailedRequests = mutableListOf<NaturalizationRequest>()
+        viewModel.setVoiceEngine(VoiceEngine.NATIVE_MLKIT)
+        viewModel.selectVoiceSourceLanguage("pt-BR")
+        viewModel.selectVoiceTargetLanguage("en-US")
+        viewModel.setMode(TranslationMode.CONTINUOUS)
+
+        viewModel.textTranslatorOverride = { text, _, _ ->
+            Result.success("Literal: $text")
+        }
+        viewModel.naturalizationDetailedOverride = { request ->
+            capturedDetailedRequests += request
+            Result.success(
+                NaturalizationOutcome(
+                    naturalizedText = "Hey, how are you doing? I'm waiting outside.",
+                    punctuatedOriginal = "Oi, tudo bem com você? Estou esperando aqui fora."
+                )
+            )
+        }
+
+        val unpunctuatedSpeech = "Oi tudo bem com você estou esperando aqui fora"
+        viewModel.speechRecognizerManager.onFinalTranscript?.invoke(unpunctuatedSpeech)
+
+        awaitCondition {
+            viewModel.uiState.value.status == TranslationStatus.IDLE &&
+                viewModel.uiState.value.originalText == "Oi, tudo bem com você? Estou esperando aqui fora." &&
+                viewModel.uiState.value.history.any {
+                    it.databaseId > 0L &&
+                        it.originalText == "Oi, tudo bem com você? Estou esperando aqui fora." &&
+                        it.translatedText == "Hey, how are you doing? I'm waiting outside."
+                }
+        }
+
+        assertTrue(capturedDetailedRequests.single().requestPunctuatedOriginal)
+
+        // Chat voice dictation submission also applies punctuated original cleanly
+        viewModel.setMode(TranslationMode.TEXT)
+        viewModel.selectSourceLanguage("pt-BR")
+        viewModel.selectTargetLanguage("en-US")
+        viewModel.naturalizationDetailedOverride = { request ->
+            capturedDetailedRequests += request
+            Result.success(
+                NaturalizationOutcome(
+                    naturalizedText = "Can we talk later, please?",
+                    punctuatedOriginal = "Podemos conversar depois, por favor?"
+                )
+            )
+        }
+        viewModel.onSourceTextChanged("Podemos conversar depois por favor", ChatInputOrigin.VOICE_DICTATION)
+        viewModel.submitChatTextTranslation()
+
+        awaitCondition {
+            !viewModel.uiState.value.textTranslation.isTranslating &&
+                !viewModel.uiState.value.textTranslation.isNaturalizing &&
+                viewModel.uiState.value.history.any {
+                    it.databaseId > 0L &&
+                        it.originalText == "Podemos conversar depois, por favor?" &&
+                        it.translatedText == "Can we talk later, please?"
+                }
+        }
+        assertTrue(capturedDetailedRequests.last().requestPunctuatedOriginal)
     }
 }

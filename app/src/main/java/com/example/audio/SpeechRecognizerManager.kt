@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.Locale
 
 internal sealed interface RecognizerCandidate {
     data class ExplicitService(val componentName: ComponentName) : RecognizerCandidate
@@ -153,6 +154,17 @@ class SpeechRecognizerManager(private val context: Context) {
                 "zh" -> "zh-CN"
                 "ar" -> "ar-SA"
                 else -> com.example.data.model.AvailableLanguages.find(langCode).code
+            }
+        }
+
+        internal fun normalizeSpokenTranscript(raw: String): String {
+            val collapsed = raw.trim().replace(Regex("[ \\t]{2,}"), " ")
+            if (collapsed.isEmpty()) return collapsed
+            val first = collapsed[0]
+            return if (first.isLowerCase()) {
+                collapsed.replaceFirstChar { ch -> ch.titlecase(Locale.getDefault()) }
+            } else {
+                collapsed
             }
         }
     }
@@ -396,7 +408,8 @@ class SpeechRecognizerManager(private val context: Context) {
                 }
             }
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val finalSentence = matches?.firstOrNull()?.trim()
+            val rawFinalSentence = matches?.firstOrNull()
+            val finalSentence = rawFinalSentence?.let(::normalizeSpokenTranscript)
 
             if (!finalSentence.isNullOrBlank()) {
                 Log.d(TAG, "Final transcript received (length=${finalSentence.length})")
@@ -444,7 +457,8 @@ class SpeechRecognizerManager(private val context: Context) {
                 }
             }
             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val partialText = matches?.firstOrNull()?.trim()
+            val rawPartialText = matches?.firstOrNull()
+            val partialText = rawPartialText?.let(::normalizeSpokenTranscript)
             if (!partialText.isNullOrBlank()) {
                 Log.d(TAG, "Partial transcript received (length=${partialText.length})")
                 _bufferSnapshot.update {
@@ -573,7 +587,7 @@ class SpeechRecognizerManager(private val context: Context) {
         }
     }
 
-    private fun buildRecognizerIntent(): Intent {
+    internal fun buildRecognizerIntent(): Intent {
         val languageTag = mapLanguageToTag(activeLanguageCode)
         val useAndroid14AutoDetect = enableAutoLanguageDetection &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
@@ -599,7 +613,11 @@ class SpeechRecognizerManager(private val context: Context) {
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, true)
+                putExtra(
+                    RecognizerIntent.EXTRA_ENABLE_FORMATTING,
+                    RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY
+                )
+                putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
             }
         }
     }

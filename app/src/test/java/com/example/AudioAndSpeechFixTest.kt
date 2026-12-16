@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ResolveInfo
 import android.content.pm.ServiceInfo
 import android.speech.RecognitionService
+import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.test.core.app.ApplicationProvider
@@ -20,6 +21,8 @@ import com.example.audio.TtsEngine
 import com.example.audio.VoiceGender
 import com.example.data.ai.ChatbotNeuralTtsService
 import com.example.data.ai.ChatbotSynthesizedAudio
+import com.example.data.ai.FirebaseTranslationNaturalizer
+import com.example.data.ai.NaturalizationRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -223,5 +226,75 @@ class AudioAndSpeechFixTest {
     @Test
     fun `configureAppCheck handles startup cleanly without crashing`() {
         configureAppCheck(app, null)
+    }
+
+    @Test
+    fun `speech recognizer intent sets EXTRA_ENABLE_FORMATTING to String quality mode and disables offensive word masking`() {
+        val manager = SpeechRecognizerManager(app)
+        val intent = manager.buildRecognizerIntent()
+
+        assertEquals(
+            RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY,
+            intent.getStringExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING)
+        )
+        assertFalse(intent.getBooleanExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, true))
+        manager.destroy()
+    }
+
+    @Test
+    fun `spoken transcript normalizes whitespace and initial capitalization safely`() {
+        assertEquals(
+            "Olá, tudo bem com você?",
+            SpeechRecognizerManager.normalizeSpokenTranscript("  olá,   tudo bem   com você? ")
+        )
+        assertEquals(
+            "Bom dia!",
+            SpeechRecognizerManager.normalizeSpokenTranscript("Bom dia!")
+        )
+        assertEquals(
+            "123 teste",
+            SpeechRecognizerManager.normalizeSpokenTranscript("123 teste")
+        )
+    }
+
+    @Test
+    fun `naturalizer punctuation parser restores commas and periods while rejecting paraphrased words`() {
+        assertTrue(FirebaseTranslationNaturalizer.needsPunctuationRefinement("eu cheguei agora mas estou cansado"))
+        assertFalse(FirebaseTranslationNaturalizer.needsPunctuationRefinement("Eu cheguei agora, mas estou cansado."))
+        assertFalse(FirebaseTranslationNaturalizer.needsPunctuationRefinement("bom dia"))
+
+        val validOutcome = FirebaseTranslationNaturalizer.parseNaturalizationResponse(
+            rawJson = """{"naturalizedText":"I just got here, though I'm beat.","punctuatedOriginal":"Eu cheguei agora, mas estou cansado."}""",
+            rawOriginal = "eu cheguei agora mas estou cansado",
+            acceptPunctuated = true
+        )
+        assertEquals("I just got here, though I'm beat.", validOutcome.naturalizedText)
+        assertEquals("Eu cheguei agora, mas estou cansado.", validOutcome.punctuatedOriginal)
+
+        // Reject if AI tries to rewrite or add words instead of only punctuating
+        val paraphrasedOutcome = FirebaseTranslationNaturalizer.parseNaturalizationResponse(
+            rawJson = """{"naturalizedText":"I just arrived.","punctuatedOriginal":"Eu acabei de chegar, porém estou exausto."}""",
+            rawOriginal = "eu cheguei agora mas estou cansado",
+            acceptPunctuated = true
+        )
+        assertNullOrBlank(paraphrasedOutcome.punctuatedOriginal)
+
+        val promptWithPunctuation = FirebaseTranslationNaturalizer.buildPrompt(
+            NaturalizationRequest(
+                originalText = "oi tudo bem com voce",
+                literalTranslation = "hi how are you",
+                sourceLanguageCode = "pt-BR",
+                sourceLanguageName = "Português",
+                targetLanguageCode = "en-US",
+                targetLanguageName = "Inglês",
+                requestPunctuatedOriginal = true
+            )
+        )
+        assertTrue(promptWithPunctuation.contains("requestPunctuatedOriginal"))
+        assertTrue(promptWithPunctuation.contains("punctuatedOriginal"))
+    }
+
+    private fun assertNullOrBlank(value: String?) {
+        assertTrue("Expected null or blank but was '$value'", value.isNullOrBlank())
     }
 }

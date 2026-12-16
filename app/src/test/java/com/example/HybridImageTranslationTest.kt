@@ -21,6 +21,8 @@ import com.example.data.local.HistoryAppearancePreferences
 import com.example.data.local.LongTextConfirmationPreferences
 import com.example.data.local.TranslationNaturalizationPreferences
 import com.example.data.mlkit.MlKitTextRecognizerManager
+import com.example.data.mlkit.OcrBlockGeometry
+import com.example.data.mlkit.OcrLineGeometry
 import com.example.data.model.ChatInputOrigin
 import com.example.data.model.TranslationMode
 import com.example.data.vision.ImagePreparationHelper
@@ -493,5 +495,57 @@ class HybridImageTranslationTest {
         assertEquals("Olá", state.translatedText)
         assertTrue(state.errorMessage?.contains("imagem", ignoreCase = true) == true)
         assertTrue(viewModel.uiState.value.history.isEmpty())
+    }
+
+    @Test
+    fun `ocr reconstruction joins wrapped phrases without artificial newlines and prepares all caps for offline translation`() {
+        val stackedPhraseBlocks = listOf(
+            OcrBlockGeometry(
+                text = "CALMA",
+                boundingBox = Rect(100, 100, 320, 150),
+                lines = listOf(OcrLineGeometry("CALMA", 100, 100, 320, 150))
+            ),
+            OcrBlockGeometry(
+                text = "PROTAGONISTA",
+                boundingBox = Rect(90, 162, 360, 212),
+                lines = listOf(OcrLineGeometry("PROTAGONISTA", 90, 162, 360, 212))
+            ),
+            OcrBlockGeometry(
+                text = "Tudo sob controle.",
+                boundingBox = Rect(90, 340, 390, 390),
+                lines = listOf(OcrLineGeometry("Tudo sob controle.", 90, 340, 390, 390))
+            )
+        )
+
+        val reconstructed = MlKitTextRecognizerManager.reconstructReadingOrderText(stackedPhraseBlocks)
+        assertEquals("CALMA PROTAGONISTA\nTudo sob controle.", reconstructed)
+        assertEquals(
+            "Calma protagonista\nTudo sob controle.",
+            MlKitTextRecognizerManager.prepareTextForOfflineTranslation(reconstructed)
+        )
+    }
+
+    @Test
+    fun `lens geometry filters noise, clusters adjacent regions, caps count, and smooths micro jitter`() {
+        val raw = listOf(
+            NormalizedTextRegion(".", 0.10f, 0.10f, 0.11f, 0.11f),
+            NormalizedTextRegion("CALMA", 0.20f, 0.30f, 0.45f, 0.36f),
+            NormalizedTextRegion("PROTAGONISTA", 0.20f, 0.37f, 0.52f, 0.43f),
+            NormalizedTextRegion("EXIT", 0.15f, 0.65f, 0.32f, 0.72f),
+            NormalizedTextRegion("ONLY", 0.33f, 0.65f, 0.50f, 0.72f)
+        )
+
+        val clustered = LensOverlayGeometry.filterAndClusterRegions(raw)
+        assertEquals(2, clustered.size)
+        assertEquals("CALMA PROTAGONISTA", clustered[0].text)
+        assertEquals("EXIT ONLY", clustered[1].text)
+
+        val jittered = listOf(
+            clustered[0].copy(left = clustered[0].left + 0.004f, top = clustered[0].top - 0.003f),
+            clustered[1]
+        )
+        val stabilized = LensOverlayGeometry.stabilizeRegions(previous = clustered, incoming = jittered)
+        assertEquals(clustered[0].left, stabilized[0].left, 0.0001f)
+        assertEquals(clustered[0].top, stabilized[0].top, 0.0001f)
     }
 }
