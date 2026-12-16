@@ -33,6 +33,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -73,8 +78,13 @@ import com.composables.icons.lucide.VolumeX
 import com.composables.icons.lucide.X
 import com.example.R
 import com.example.data.ai.ChatbotRole
+import com.example.data.input.AudioClipRecordingState
+import com.example.data.input.DictationStatus
+import com.example.data.input.SmartInputAttachment
 import com.example.data.local.ChatbotConversationSummary
 import com.example.ui.AiChatbotUiState
+import com.example.ui.theme.AppleBlue
+import com.example.ui.theme.StatusGreen
 import kotlinx.coroutines.launch
 
 @Composable
@@ -99,6 +109,18 @@ fun AiChatbotBottomSheet(
     onDismissError: () -> Unit,
     onDismissAudioNotice: () -> Unit,
     onDismiss: () -> Unit,
+    onTogglePauseResumeDictation: () -> Unit = {},
+    onFinishDictation: () -> Unit = {},
+    onRequestReview: () -> Unit = {},
+    onApplyReview: (String) -> Unit = {},
+    onDismissReview: () -> Unit = {},
+    onOpenCamera: () -> Unit = {},
+    onOpenGallery: () -> Unit = {},
+    onStartAudioRecording: () -> Unit = {},
+    onCancelAudioRecording: () -> Unit = {},
+    onAttachAudioRecording: () -> Unit = {},
+    onTogglePlayAttachment: (SmartInputAttachment.AudioAttachment) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -153,7 +175,10 @@ fun AiChatbotBottomSheet(
 
     val submitCurrentInput: () -> Unit = {
         val trimmed = state.draftText.trim()
-        if (trimmed.isNotEmpty() && !state.isSending) {
+        if ((trimmed.isNotEmpty() || state.pendingAttachments.isNotEmpty()) &&
+            !state.isSending &&
+            !state.audioClipRecording.isRecording
+        ) {
             onSendMessage(trimmed)
         }
     }
@@ -476,15 +501,52 @@ fun AiChatbotBottomSheet(
                                     )
                                 }
 
+                                SmartInputDictationBanner(
+                                    status = state.dictationStatus,
+                                    tagPrefix = "chatbot",
+                                    onPauseOrResume = onTogglePauseResumeDictation,
+                                    onFinish = onFinishDictation
+                                )
+
+                                SmartInputAudioClipBar(
+                                    recordingState = state.audioClipRecording,
+                                    onCancel = onCancelAudioRecording,
+                                    onFinishAttach = onAttachAudioRecording
+                                )
+
+                                SmartInputAttachmentStrip(
+                                    attachments = state.pendingAttachments,
+                                    playingAttachmentId = state.playingAttachmentId,
+                                    onTogglePlayAudio = onTogglePlayAttachment,
+                                    onRemoveAttachment = onRemoveAttachment
+                                )
+
+                                SmartInputReviewCard(
+                                    reviewState = state.reviewState,
+                                    tagPrefix = "chatbot",
+                                    onApplyCorrected = onApplyReview,
+                                    onApplyReformulated = onApplyReview,
+                                    onDismiss = onDismissReview
+                                )
+
                                 ChatbotReferenceComposer(
                                     text = state.draftText,
+                                    pendingAttachmentsCount = state.pendingAttachments.size,
+                                    detectedLanguageName = state.detectedInputLanguageName,
+                                    isReviewing = state.reviewState.isReviewing,
                                     isComposerExpanded = isComposerExpanded,
                                     isSending = state.isSending,
                                     isDictating = state.isDictating,
+                                    dictationStatus = state.dictationStatus,
+                                    audioClipRecording = state.audioClipRecording,
                                     reduceMotion = reduceMotion,
                                     onTextChange = onDraftChange,
                                     onToggleComposerExpand = { isComposerExpanded = !isComposerExpanded },
                                     onToggleDictation = onToggleDictation,
+                                    onRequestReview = onRequestReview,
+                                    onOpenCamera = onOpenCamera,
+                                    onOpenGallery = onOpenGallery,
+                                    onStartAudioRecording = onStartAudioRecording,
                                     onSend = submitCurrentInput,
                                     onStopGeneration = onStopGeneration
                                 )
@@ -788,17 +850,32 @@ private fun ChatbotFloatingScrollPill(
 @Composable
 private fun ChatbotReferenceComposer(
     text: String,
+    pendingAttachmentsCount: Int,
+    detectedLanguageName: String?,
+    isReviewing: Boolean,
     isComposerExpanded: Boolean,
     isSending: Boolean,
     isDictating: Boolean,
+    dictationStatus: DictationStatus,
+    audioClipRecording: AudioClipRecordingState,
     reduceMotion: Boolean,
     onTextChange: (String) -> Unit,
     onToggleComposerExpand: () -> Unit,
     onToggleDictation: () -> Unit,
+    onRequestReview: () -> Unit,
+    onOpenCamera: () -> Unit,
+    onOpenGallery: () -> Unit,
+    onStartAudioRecording: () -> Unit,
     onSend: () -> Unit,
     onStopGeneration: () -> Unit
 ) {
-    val canSend = text.trim().isNotEmpty() && !isSending
+    val canSend = (text.trim().isNotEmpty() || pendingAttachmentsCount > 0) &&
+        !isSending &&
+        !audioClipRecording.isRecording
+    val showReviewChip = text.trim().length >= 3 &&
+        dictationStatus != DictationStatus.LISTENING &&
+        !audioClipRecording.isRecording
+    var isPlusMenuExpanded by remember { mutableStateOf(false) }
     val fieldMinHeight by animateDpAsState(
         targetValue = if (isComposerExpanded) 172.dp else 52.dp,
         animationSpec = if (reduceMotion) snap() else spring(stiffness = Spring.StiffnessMediumLow),
@@ -908,12 +985,169 @@ private fun ChatbotReferenceComposer(
                 }
             }
 
-            // Minimalist bottom action row: voice dictation + primary blue ↑ send/stop only
+            // Bottom action row: + multimodal menu, detected lang chip, Revisar chip, voice dictation, and blue ↑ send/stop
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Box {
+                    ComposerCircleIconButton(
+                        icon = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.chatbot_plus_menu_desc),
+                        tint = if (!isSending && !audioClipRecording.isRecording && !isDictating) {
+                            ChatbotRefPalette.TextPrimary
+                        } else {
+                            ChatbotRefPalette.IconDisabled
+                        },
+                        containerColor = ChatbotRefPalette.CircleButtonSurface,
+                        enabled = !isSending && !audioClipRecording.isRecording && !isDictating,
+                        tag = "btn_chatbot_plus_menu",
+                        onClick = { isPlusMenuExpanded = true }
+                    )
+
+                    DropdownMenu(
+                        expanded = isPlusMenuExpanded,
+                        onDismissRequest = { isPlusMenuExpanded = false },
+                        containerColor = ChatbotRefPalette.PanelSurface,
+                        border = BorderStroke(1.dp, ChatbotRefPalette.SubtleBorder),
+                        modifier = Modifier
+                            .widthIn(min = 240.dp, max = 290.dp)
+                            .testTag("chatbot_plus_menu")
+                    ) {
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoCamera,
+                                    contentDescription = null,
+                                    tint = AppleBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.chatbot_menu_camera_label),
+                                        style = ChatbotRefTypography.SelectorLabel.copy(
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.chatbot_menu_camera_desc),
+                                        style = ChatbotRefTypography.SecondaryMeta.copy(fontSize = 11.sp)
+                                    )
+                                }
+                            },
+                            onClick = {
+                                isPlusMenuExpanded = false
+                                onOpenCamera()
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag("menu_item_chatbot_camera")
+                        )
+                        HorizontalDivider(color = ChatbotRefPalette.SubtleBorder)
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = Color(0xFF5AC8FA),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.chatbot_menu_gallery_label),
+                                        style = ChatbotRefTypography.SelectorLabel.copy(
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.chatbot_menu_gallery_desc),
+                                        style = ChatbotRefTypography.SecondaryMeta.copy(fontSize = 11.sp)
+                                    )
+                                }
+                            },
+                            onClick = {
+                                isPlusMenuExpanded = false
+                                onOpenGallery()
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag("menu_item_chatbot_gallery")
+                        )
+                        HorizontalDivider(color = ChatbotRefPalette.SubtleBorder)
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.GraphicEq,
+                                    contentDescription = null,
+                                    tint = StatusGreen,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.chatbot_menu_audio_label),
+                                        style = ChatbotRefTypography.SelectorLabel.copy(
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.chatbot_menu_audio_desc),
+                                        style = ChatbotRefTypography.SecondaryMeta.copy(fontSize = 11.sp)
+                                    )
+                                }
+                            },
+                            onClick = {
+                                isPlusMenuExpanded = false
+                                onStartAudioRecording()
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 52.dp)
+                                .testTag("menu_item_chatbot_audio")
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (!detectedLanguageName.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ChatbotRefPalette.PillSurface,
+                            border = BorderStroke(1.dp, ChatbotRefPalette.SubtleBorder),
+                            modifier = Modifier.testTag("chatbot_detected_language_chip")
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.smart_input_lang_detected_prefix)} $detectedLanguageName",
+                                style = ChatbotRefTypography.SecondaryMeta.copy(
+                                    color = Color(0xFF5AC8FA),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showReviewChip) {
+                    SmartInputReviewChip(
+                        enabled = !isSending,
+                        isReviewing = isReviewing,
+                        tag = "btn_chatbot_review",
+                        onClick = onRequestReview
+                    )
+                }
+
                 ComposerCircleIconButton(
                     icon = if (isDictating) Lucide.Square else Lucide.Mic,
                     contentDescription = if (isDictating) {
@@ -927,7 +1161,7 @@ private fun ChatbotReferenceComposer(
                     } else {
                         ChatbotRefPalette.CircleButtonSurface
                     },
-                    enabled = !isSending,
+                    enabled = !isSending && !audioClipRecording.isRecording,
                     tag = "btn_chatbot_mic",
                     onClick = onToggleDictation
                 )

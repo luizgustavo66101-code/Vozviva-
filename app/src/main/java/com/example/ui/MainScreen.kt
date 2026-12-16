@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
@@ -64,6 +65,11 @@ import kotlinx.coroutines.launch
 private enum class FullScreenSource {
     VOICE,
     TEXT
+}
+
+private enum class VisualCaptureTarget {
+    CHAT_TRANSLATOR,
+    AI_CHATBOT
 }
 
 @Composable
@@ -98,7 +104,8 @@ fun MainScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showAiChatbotSheet by remember { mutableStateOf(false) }
     var showChannelScreen by remember { mutableStateOf(false) }
-    var showCameraOverlay by remember { mutableStateOf(false) }
+    var activeCameraTarget by remember { mutableStateOf<VisualCaptureTarget?>(null) }
+    var pendingGalleryTarget by remember { mutableStateOf(VisualCaptureTarget.CHAT_TRANSLATOR) }
     var activeFullScreenSource by remember { mutableStateOf<FullScreenSource?>(null) }
     var isOrbTouchActive by remember { mutableStateOf(false) }
     var isChatComposerExpanded by remember { mutableStateOf(false) }
@@ -114,23 +121,29 @@ fun MainScreen(
     )
 
     val cameraPermissionState = rememberCameraPermissionState()
+    val handlePickedImageUri: (android.net.Uri) -> Unit = { uri ->
+        activeCameraTarget = null
+        when (pendingGalleryTarget) {
+            VisualCaptureTarget.CHAT_TRANSLATOR -> viewModel.translateImageFromUri(uri)
+            VisualCaptureTarget.AI_CHATBOT -> viewModel.attachChatbotImageFromUri(uri)
+        }
+    }
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            showCameraOverlay = false
-            viewModel.translateImageFromUri(uri)
+            handlePickedImageUri(uri)
         }
     }
     val getContentFallbackLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            showCameraOverlay = false
-            viewModel.translateImageFromUri(uri)
+            handlePickedImageUri(uri)
         }
     }
-    val launchGalleryPicker: () -> Unit = {
+    val launchGalleryPicker: (VisualCaptureTarget) -> Unit = { target ->
+        pendingGalleryTarget = target
         try {
             photoPickerLauncher.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -894,11 +907,29 @@ fun MainScreen(
                                     }
                                 },
                                 onOpenCamera = {
+                                    pendingGalleryTarget = VisualCaptureTarget.CHAT_TRANSLATOR
                                     cameraPermissionState.runWithPermission {
-                                        showCameraOverlay = true
+                                        activeCameraTarget = VisualCaptureTarget.CHAT_TRANSLATOR
                                     }
                                 },
-                                onOpenGallery = launchGalleryPicker
+                                onOpenGallery = {
+                                    launchGalleryPicker(VisualCaptureTarget.CHAT_TRANSLATOR)
+                                },
+                                onPauseResumeDictation = {
+                                    viewModel.togglePauseResumeChatDictation()
+                                },
+                                onFinishDictation = {
+                                    viewModel.finishChatDictation()
+                                },
+                                onRequestTextReview = {
+                                    viewModel.requestChatTextReview()
+                                },
+                                onApplyReviewText = { reviewed ->
+                                    viewModel.applyChatReviewText(reviewed)
+                                },
+                                onDismissReview = {
+                                    viewModel.dismissChatReview()
+                                }
                             )
                         }
                     }
@@ -909,25 +940,8 @@ fun MainScreen(
             DynamicMicPermissionHost(permissionState = micPermissionState)
             DynamicCameraPermissionHost(
                 permissionState = cameraPermissionState,
-                onOpenGalleryFallback = launchGalleryPicker
+                onOpenGalleryFallback = { launchGalleryPicker(pendingGalleryTarget) }
             )
-
-            if (showCameraOverlay) {
-                LensCameraOverlay(
-                    sourceLanguageCode = uiState.textTranslation.sourceLanguage,
-                    targetLanguageCode = uiState.textTranslation.targetLanguage,
-                    onImageCaptured = { bitmap ->
-                        showCameraOverlay = false
-                        viewModel.translateCapturedBitmap(bitmap)
-                    },
-                    onOpenGallery = {
-                        launchGalleryPicker()
-                    },
-                    onDismiss = {
-                        showCameraOverlay = false
-                    }
-                )
-            }
 
             AnimatedVisibility(
                 visible = activeFullScreenSource != null,
@@ -1127,7 +1141,70 @@ fun MainScreen(
             onDismiss = {
                 viewModel.onChatbotDismissed()
                 showAiChatbotSheet = false
+            },
+            onTogglePauseResumeDictation = {
+                viewModel.togglePauseResumeChatbotDictation()
+            },
+            onFinishDictation = {
+                viewModel.finishChatbotDictation()
+            },
+            onRequestReview = {
+                viewModel.requestChatbotTextReview()
+            },
+            onApplyReview = { reviewed ->
+                viewModel.applyChatbotReviewText(reviewed)
+            },
+            onDismissReview = {
+                viewModel.dismissChatbotReview()
+            },
+            onOpenCamera = {
+                pendingGalleryTarget = VisualCaptureTarget.AI_CHATBOT
+                cameraPermissionState.runWithPermission {
+                    activeCameraTarget = VisualCaptureTarget.AI_CHATBOT
+                }
+            },
+            onOpenGallery = {
+                launchGalleryPicker(VisualCaptureTarget.AI_CHATBOT)
+            },
+            onStartAudioRecording = {
+                micPermissionState.runWithPermission {
+                    viewModel.startChatbotAudioClipRecording()
+                }
+            },
+            onCancelAudioRecording = {
+                viewModel.cancelChatbotAudioClipRecording()
+            },
+            onAttachAudioRecording = {
+                viewModel.finishAndAttachChatbotAudioClip()
+            },
+            onTogglePlayAttachment = { attachment ->
+                viewModel.togglePlayChatbotAttachment(attachment)
+            },
+            onRemoveAttachment = { attachmentId ->
+                viewModel.removeChatbotAttachment(attachmentId)
             }
+        )
+    }
+
+    val currentCameraTarget = activeCameraTarget
+    if (currentCameraTarget != null) {
+        LensCameraOverlay(
+            sourceLanguageCode = uiState.textTranslation.sourceLanguage,
+            targetLanguageCode = uiState.textTranslation.targetLanguage,
+            onImageCaptured = { bitmap ->
+                activeCameraTarget = null
+                when (currentCameraTarget) {
+                    VisualCaptureTarget.CHAT_TRANSLATOR -> viewModel.translateCapturedBitmap(bitmap)
+                    VisualCaptureTarget.AI_CHATBOT -> viewModel.attachChatbotCapturedBitmap(bitmap)
+                }
+            },
+            onOpenGallery = {
+                launchGalleryPicker(currentCameraTarget)
+            },
+            onDismiss = {
+                activeCameraTarget = null
+            },
+            modifier = Modifier.zIndex(30f)
         )
     }
 }

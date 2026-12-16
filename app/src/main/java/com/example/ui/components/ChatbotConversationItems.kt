@@ -14,6 +14,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +23,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,6 +69,7 @@ import com.composables.icons.lucide.Volume2
 import com.composables.icons.lucide.WifiOff
 import com.composables.icons.lucide.X
 import com.example.R
+import com.example.data.ai.ChatbotAttachmentKind
 import com.example.data.ai.ChatbotMessage
 import com.example.data.ai.ChatbotRole
 import com.example.data.local.ChatbotConversationSummary
@@ -194,12 +199,63 @@ internal fun ChatbotMessageItem(
                 .fillMaxWidth()
                 .testTag("chatbot_message_item_$index")
         ) {
-            SelectionContainer {
-                Text(
-                    text = message.text,
-                    style = ChatbotRefTypography.UserPromptText,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
-                )
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (message.attachments.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.testTag("chatbot_message_attachments_$index")
+                    ) {
+                        items(message.attachments) { attachment ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF1A2538),
+                                border = BorderStroke(1.dp, Color(0xFF303B4D))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (attachment.kind == ChatbotAttachmentKind.IMAGE) {
+                                            Icons.Outlined.Image
+                                        } else {
+                                            Icons.Outlined.GraphicEq
+                                        },
+                                        contentDescription = null,
+                                        tint = Color(0xFF5AC8FA),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    val badgeText = if (attachment.detail.isNotBlank()) {
+                                        "${attachment.label} • ${attachment.detail}"
+                                    } else {
+                                        attachment.label
+                                    }
+                                    Text(
+                                        text = badgeText,
+                                        style = ChatbotRefTypography.SecondaryMeta.copy(
+                                            color = ChatbotRefPalette.TextPrimary,
+                                            fontSize = 11.5.sp
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (message.text.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = message.text,
+                            style = ChatbotRefTypography.UserPromptText
+                        )
+                    }
+                }
             }
         }
     } else {

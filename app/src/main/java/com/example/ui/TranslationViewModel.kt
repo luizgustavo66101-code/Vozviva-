@@ -20,9 +20,12 @@ import com.example.data.api.GeminiLiveListener
 import com.example.data.api.GeminiLiveWebSocketClient
 import com.example.data.ai.AiChatbotRequest
 import com.example.data.ai.AiChatbotService
+import com.example.data.ai.AudioInlineAttachment
 import com.example.data.ai.ChannelContentGenerator
 import com.example.data.ai.ChannelContentRequest
 import com.example.data.ai.ChannelGeneratedPost
+import com.example.data.ai.ChatbotAttachmentKind
+import com.example.data.ai.ChatbotAttachmentSummary
 import com.example.data.ai.ChatbotMessage
 import com.example.data.ai.ChatbotNeuralTtsService
 import com.example.data.ai.ChatbotRole
@@ -32,6 +35,7 @@ import com.example.data.ai.FirebaseChannelContentGenerator
 import com.example.data.ai.FirebaseChatbotNeuralTtsService
 import com.example.data.ai.FirebaseMultimodalImageTranslator
 import com.example.data.ai.FirebasePronunciationGenerator
+import com.example.data.ai.FirebaseSmartInputReviewService
 import com.example.data.ai.FirebaseTranslationNaturalizer
 import com.example.data.ai.ImageTranslationRequest
 import com.example.data.ai.ImageTranslationResult
@@ -42,7 +46,15 @@ import com.example.data.ai.NaturalizationRequest
 import com.example.data.ai.OfflinePhoneticPronunciationEngine
 import com.example.data.ai.PronunciationGenerator
 import com.example.data.ai.PronunciationRequest
+import com.example.data.ai.SmartInputReviewRequest
+import com.example.data.ai.SmartInputReviewService
 import com.example.data.ai.TranslationNaturalizer
+import com.example.data.input.AudioClipRecordingState
+import com.example.data.input.DictationStatus
+import com.example.data.input.SmartInputAttachment
+import com.example.data.input.SmartInputReviewResult
+import com.example.data.input.SmartInputReviewUiState
+import com.example.data.input.SmartInputTextProcessor
 import com.example.data.cloud.AccountSyncUiState
 import com.example.data.cloud.CloudSyncCoordinator
 import com.example.data.cloud.FirestoreSyncRepository
@@ -102,6 +114,7 @@ data class AiChatbotUiState(
     val draftText: String = "",
     val isSending: Boolean = false,
     val isDictating: Boolean = false,
+    val dictationStatus: DictationStatus = DictationStatus.IDLE,
     val isExpanded: Boolean = false,
     val synthesizingMessageId: String? = null,
     val playingMessageId: String? = null,
@@ -109,7 +122,13 @@ data class AiChatbotUiState(
     val ttsNoticeMessage: String? = null,
     val ttsErrorMessage: String? = null,
     val errorMessage: String? = null,
-    val lastFailedPrompt: String? = null
+    val lastFailedPrompt: String? = null,
+    val pendingAttachments: List<SmartInputAttachment> = emptyList(),
+    val audioClipRecording: AudioClipRecordingState = AudioClipRecordingState(),
+    val playingAttachmentId: String? = null,
+    val reviewState: SmartInputReviewUiState = SmartInputReviewUiState(),
+    val detectedInputLanguageCode: String? = null,
+    val detectedInputLanguageName: String? = null
 )
 
 data class TranslationUiState(
@@ -281,9 +300,11 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     internal var translationNaturalizer: TranslationNaturalizer = FirebaseTranslationNaturalizer()
     internal var multimodalImageTranslator: MultimodalImageTranslator = FirebaseMultimodalImageTranslator()
     internal var aiChatbotService: AiChatbotService = FirebaseAiChatbotService()
+    internal var smartInputReviewService: SmartInputReviewService = FirebaseSmartInputReviewService()
     internal var channelContentGenerator: ChannelContentGenerator = FirebaseChannelContentGenerator()
     internal var channelContentGeneratorOverride: (suspend (ChannelContentRequest) -> ChannelGeneratedPost)? = null
     internal var aiChatbotStreamOverride: ((AiChatbotRequest) -> Flow<String>)? = null
+    internal var smartInputReviewOverride: (suspend (SmartInputReviewRequest) -> Result<SmartInputReviewResult>)? = null
     internal var textTranslatorOverride: (suspend (String, String, String) -> Result<String>)? = null
     internal var languageDetectorOverride: (suspend (String, String?) -> String?)? = null
     internal var translationNaturalizerOverride: (suspend (original: String, literal: String, sourceLang: String, targetLang: String) -> Result<String>)? = null
@@ -292,6 +313,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     internal var imageOcrOverride: (suspend (Bitmap) -> Result<String>)? = null
     internal var multimodalImageTranslatorOverride: (suspend (ImageTranslationRequest) -> Result<ImageTranslationResult>)? = null
     internal var imageUriDecoderOverride: (suspend (Uri) -> Bitmap?)? = null
+    private val shortAudioClipRecorder = ShortAudioClipRecorder(application)
+    private val shortAudioClipPlayer = ShortAudioClipPlayer()
     internal val chatbotVoicePlayer: ChatbotVoicePlayer = ChatbotVoicePlayer(
         context = application,
         neuralTtsService = unifiedNeuralTtsService,
@@ -330,6 +353,10 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     private var learnFeedJob: Job? = null
     private var learnSyncJob: Job? = null
     private var learnSequenceJob: Job? = null
+    private var chatReviewJob: Job? = null
+    private var chatbotReviewJob: Job? = null
+    private var chatbotLangDetectJob: Job? = null
+    private var chatDictationBaseDraft: String = ""
     private var chatbotDictationBaseDraft: String = ""
     private var chatbotActiveStreamAssistantId: String? = null
     private var liveVoiceTranslationJob: Job? = null
@@ -467,6 +494,25 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             cloudSyncCoordinator.accountState.collect { accountState ->
                 _uiState.update { it.copy(accountSync = accountState) }
+            }
+        }
+        viewModelScope.launch {
+            shortAudioClipRecorder.recordingState.collect { recState ->
+                _uiState.update { state ->
+                    state.copy(aiChatbot = state.aiChatbot.copy(audioClipRecording = recState))
+                }
+            }
+        }
+        viewModelScope.launch {
+            shortAudioClipPlayer.playingAttachmentId.collect { playingId ->
+                _uiState.update { state ->
+                    state.copy(aiChatbot = state.aiChatbot.copy(playingAttachmentId = playingId))
+                }
+            }
+        }
+        shortAudioClipRecorder.onAutoStoppedMaxDuration = { clip ->
+            if (clip != null) {
+                addChatbotAttachment(clip)
             }
         }
 
@@ -1557,6 +1603,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         aiChatbot = it.aiChatbot.copy(
                             isDictating = true,
+                            dictationStatus = DictationStatus.LISTENING,
                             errorMessage = null
                         )
                     )
@@ -1566,6 +1613,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         textTranslation = it.textTranslation.copy(
                             isDictating = true,
+                            dictationStatus = DictationStatus.LISTENING,
                             errorMessage = null
                         )
                     )
@@ -1584,17 +1632,19 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         speechRecognizerManager.onPartialTranscript = { partialTranscript ->
             val current = _uiState.value
             if (current.aiChatbot.isDictating) {
-                val cleanPartial = partialTranscript.trim()
-                val combined = when {
-                    chatbotDictationBaseDraft.isBlank() -> cleanPartial
-                    cleanPartial.isBlank() -> chatbotDictationBaseDraft
-                    else -> "$chatbotDictationBaseDraft $cleanPartial"
-                }
+                val combined = SmartInputTextProcessor.appendDictationSegment(
+                    existingDraft = chatbotDictationBaseDraft,
+                    spokenSegment = partialTranscript
+                )
                 _uiState.update {
                     it.copy(aiChatbot = it.aiChatbot.copy(draftText = combined))
                 }
             } else if (current.mode == TranslationMode.TEXT && current.textTranslation.isDictating) {
-                onSourceTextChanged(partialTranscript, ChatInputOrigin.VOICE_DICTATION)
+                val combined = SmartInputTextProcessor.appendDictationSegment(
+                    existingDraft = chatDictationBaseDraft,
+                    spokenSegment = partialTranscript
+                )
+                onSourceTextChanged(combined, ChatInputOrigin.VOICE_DICTATION)
             } else if (current.voiceEngine == VoiceEngine.NATIVE_MLKIT) {
                 autoCollapseJob?.cancel()
                 val stillListening = speechRecognizerManager.isSessionActive() || current.isContinuousLocked
@@ -1611,29 +1661,37 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         speechRecognizerManager.onFinalTranscript = { finalTranscript ->
             val current = _uiState.value
             if (current.aiChatbot.isDictating) {
-                val cleanFinal = finalTranscript.trim()
-                val combined = when {
-                    chatbotDictationBaseDraft.isBlank() -> cleanFinal
-                    cleanFinal.isBlank() -> chatbotDictationBaseDraft
-                    else -> "$chatbotDictationBaseDraft $cleanFinal"
-                }
+                val combined = SmartInputTextProcessor.appendDictationSegment(
+                    existingDraft = chatbotDictationBaseDraft,
+                    spokenSegment = finalTranscript
+                )
                 chatbotDictationBaseDraft = ""
                 // Populate composer draft only — never auto-send without user confirmation.
                 _uiState.update {
                     it.copy(
                         aiChatbot = it.aiChatbot.copy(
                             isDictating = false,
+                            dictationStatus = DictationStatus.IDLE,
                             draftText = combined
                         )
                     )
                 }
+                scheduleChatbotLanguageDetection(combined)
             } else if (current.mode == TranslationMode.TEXT && current.textTranslation.isDictating) {
+                val combined = SmartInputTextProcessor.appendDictationSegment(
+                    existingDraft = chatDictationBaseDraft,
+                    spokenSegment = finalTranscript
+                )
+                chatDictationBaseDraft = ""
                 _uiState.update {
                     it.copy(
-                        textTranslation = it.textTranslation.copy(isDictating = false)
+                        textTranslation = it.textTranslation.copy(
+                            isDictating = false,
+                            dictationStatus = DictationStatus.IDLE
+                        )
                     )
                 }
-                onSourceTextChanged(finalTranscript, ChatInputOrigin.VOICE_DICTATION)
+                onSourceTextChanged(combined, ChatInputOrigin.VOICE_DICTATION)
             } else if (current.voiceEngine == VoiceEngine.NATIVE_MLKIT) {
                 autoCollapseJob?.cancel()
                 _uiState.update {
@@ -1656,11 +1714,29 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             if (current.aiChatbot.isDictating) {
                 chatbotDictationBaseDraft = ""
                 _uiState.update {
-                    it.copy(aiChatbot = it.aiChatbot.copy(isDictating = false))
+                    it.copy(
+                        aiChatbot = it.aiChatbot.copy(
+                            isDictating = false,
+                            dictationStatus = if (it.aiChatbot.dictationStatus == DictationStatus.PAUSED) {
+                                DictationStatus.PAUSED
+                            } else {
+                                DictationStatus.IDLE
+                            }
+                        )
+                    )
                 }
             } else if (current.mode == TranslationMode.TEXT && current.textTranslation.isDictating) {
                 _uiState.update {
-                    it.copy(textTranslation = it.textTranslation.copy(isDictating = false))
+                    it.copy(
+                        textTranslation = it.textTranslation.copy(
+                            isDictating = false,
+                            dictationStatus = if (it.textTranslation.dictationStatus == DictationStatus.PAUSED) {
+                                DictationStatus.PAUSED
+                            } else {
+                                DictationStatus.IDLE
+                            }
+                        )
+                    )
                 }
             } else if (current.voiceEngine == VoiceEngine.NATIVE_MLKIT &&
                 !current.isContinuousLocked &&
@@ -1686,15 +1762,18 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         aiChatbot = it.aiChatbot.copy(
                             isDictating = false,
+                            dictationStatus = DictationStatus.IDLE,
                             errorMessage = errorMsg
                         )
                     )
                 }
             } else if (current.mode == TranslationMode.TEXT && current.textTranslation.isDictating) {
+                chatDictationBaseDraft = ""
                 _uiState.update {
                     it.copy(
                         textTranslation = it.textTranslation.copy(
                             isDictating = false,
+                            dictationStatus = DictationStatus.IDLE,
                             errorMessage = errorMsg
                         )
                     )
@@ -4352,6 +4431,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             textTranslationJob?.cancel()
             naturalizationJob?.cancel()
             imageTranslationJob?.cancel()
+            chatReviewJob?.cancel()
             lastLiteralSignature = null
             lastLiteralTranslation = null
             lastNaturalizedSignature = null
@@ -4371,6 +4451,12 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                         isProcessingImage = false,
                         imageProcessingStatus = null,
                         isManualNaturalizeConfirmed = false,
+                        reviewState = SmartInputReviewUiState(),
+                        dictationStatus = if (it.textTranslation.isDictating) {
+                            DictationStatus.LISTENING
+                        } else {
+                            DictationStatus.IDLE
+                        },
                         isAwaitingLongTextConfirmation = false,
                         lastInputOrigin = origin,
                         errorMessage = null
@@ -4421,6 +4507,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
         imageTranslationJob?.cancel()
+        chatReviewJob?.cancel()
         _uiState.update {
             it.copy(
                 textTranslation = it.textTranslation.copy(
@@ -4429,6 +4516,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     isProcessingImage = false,
                     imageProcessingStatus = null,
                     isManualNaturalizeConfirmed = false,
+                    reviewState = if (origin != ChatInputOrigin.VOICE_DICTATION) SmartInputReviewUiState() else it.textTranslation.reviewState,
                     isAwaitingLongTextConfirmation = false,
                     lastInputOrigin = origin,
                     errorMessage = null
@@ -4558,6 +4646,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
+        chatReviewJob?.cancel()
+        chatDictationBaseDraft = ""
         if (current.isDictating) {
             speechRecognizerManager.stopListening()
         }
@@ -4586,6 +4676,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     sourceText = "",
                     lastOriginalText = textToSend,
                     isDictating = false,
+                    dictationStatus = DictationStatus.IDLE,
+                    reviewState = SmartInputReviewUiState(),
                     isTranslating = !hasFreshTranslation,
                     isNaturalizing = hasFreshTranslation && shouldNaturalizeOnSend && !alreadyNaturalized,
                     isManualNaturalizeConfirmed = false,
@@ -5065,6 +5157,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         textTranslationJob?.cancel()
         naturalizationJob?.cancel()
         imageTranslationJob?.cancel()
+        chatReviewJob?.cancel()
+        chatDictationBaseDraft = ""
         lastLiteralSignature = null
         lastLiteralTranslation = null
         lastNaturalizedSignature = null
@@ -5088,6 +5182,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     imageProcessingStatus = null,
                     isManualNaturalizeConfirmed = false,
                     isDictating = false,
+                    dictationStatus = DictationStatus.IDLE,
+                    reviewState = SmartInputReviewUiState(),
                     isAwaitingLongTextConfirmation = false,
                     lastInputOrigin = ChatInputOrigin.TYPED,
                     errorMessage = null
@@ -5097,15 +5193,48 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun toggleChatDictation() {
-        val currentlyDictating = _uiState.value.textTranslation.isDictating
-        if (currentlyDictating) {
+        val current = _uiState.value.textTranslation
+        if (current.isDictating) {
             stopChatDictation()
             return
         }
+        startOrResumeChatDictation()
+    }
+
+    fun pauseChatDictation() {
+        val current = _uiState.value.textTranslation
+        if (!current.isDictating) return
+        chatDictationBaseDraft = current.sourceText.trim()
+        _uiState.update {
+            it.copy(
+                textTranslation = it.textTranslation.copy(
+                    isDictating = false,
+                    dictationStatus = DictationStatus.PAUSED
+                )
+            )
+        }
+        speechRecognizerManager.stopListening()
+    }
+
+    fun togglePauseResumeChatDictation() {
+        when (_uiState.value.textTranslation.dictationStatus) {
+            DictationStatus.LISTENING -> pauseChatDictation()
+            DictationStatus.PAUSED -> startOrResumeChatDictation()
+            DictationStatus.IDLE -> toggleChatDictation()
+        }
+    }
+
+    fun finishChatDictation() {
+        stopChatDictation()
+    }
+
+    private fun startOrResumeChatDictation() {
         if (!checkMicPermission()) return
         audioCoordinator.stop()
         player.stop()
-        val concreteSourceLang = resolveConcreteTextSourceLanguage(_uiState.value.textTranslation)
+        val currentTextState = _uiState.value.textTranslation
+        chatDictationBaseDraft = currentTextState.sourceText.trim()
+        val concreteSourceLang = resolveConcreteTextSourceLanguage(currentTextState)
         val allowedTags = activeTextPreferredDetectionSet()
             .map { SpeechRecognizerManager.mapLanguageToTag(it) }
             .distinct()
@@ -5114,6 +5243,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 textTranslation = it.textTranslation.copy(
                     isDictating = true,
+                    dictationStatus = DictationStatus.LISTENING,
                     errorMessage = null
                 )
             )
@@ -5127,10 +5257,127 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun stopChatDictation() {
+        chatDictationBaseDraft = ""
         speechRecognizerManager.stopListening()
         _uiState.update {
             it.copy(
-                textTranslation = it.textTranslation.copy(isDictating = false)
+                textTranslation = it.textTranslation.copy(
+                    isDictating = false,
+                    dictationStatus = DictationStatus.IDLE
+                )
+            )
+        }
+    }
+
+    fun requestChatTextReview() {
+        val current = _uiState.value.textTranslation
+        val raw = current.sourceText.trim()
+        if (raw.length < 3 || current.isDictating || current.reviewState.isReviewing) return
+
+        val langHint = current.detectedSourceLanguage
+            ?: resolveConcreteTextSourceLanguage(current)
+        val local = SmartInputTextProcessor.analyzeLocalHygiene(raw, langHint)
+        val online = isNetworkAvailable()
+        val shouldCallAi = online && raw.split(Regex("\\s+")).count { it.isNotBlank() } >= 2
+
+        chatReviewJob?.cancel()
+        if (!shouldCallAi) {
+            val result = SmartInputReviewResult(
+                originalText = raw,
+                correctedText = local.cleanedText,
+                reformulatedText = null,
+                changeSummary = if (local.hasImprovements) {
+                    "Ajustes locais prontos para aplicar."
+                } else {
+                    "Texto revisado localmente — tudo certo."
+                },
+                isAiGenerated = false,
+                badges = local.summaryBadges
+            )
+            _uiState.update {
+                it.copy(
+                    textTranslation = it.textTranslation.copy(
+                        reviewState = SmartInputReviewUiState(isReviewing = false, result = result)
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                textTranslation = it.textTranslation.copy(
+                    reviewState = SmartInputReviewUiState(isReviewing = true)
+                )
+            )
+        }
+        chatReviewJob = viewModelScope.launch {
+            val request = SmartInputReviewRequest(
+                text = raw,
+                languageHintCode = langHint,
+                targetLanguageCode = current.targetLanguage,
+                includeReformulation = true
+            )
+            val outcome = smartInputReviewOverride?.invoke(request)
+                ?: smartInputReviewService.reviewText(request)
+            outcome.onSuccess { aiResult ->
+                _uiState.update {
+                    it.copy(
+                        textTranslation = it.textTranslation.copy(
+                            reviewState = SmartInputReviewUiState(isReviewing = false, result = aiResult)
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val fallbackResult = if (local.hasImprovements) {
+                    SmartInputReviewResult(
+                        originalText = raw,
+                        correctedText = local.cleanedText,
+                        reformulatedText = null,
+                        changeSummary = "Revisão local aplicada como alternativa (IA indisponível).",
+                        isAiGenerated = false,
+                        badges = local.summaryBadges
+                    )
+                } else {
+                    null
+                }
+                _uiState.update {
+                    it.copy(
+                        textTranslation = it.textTranslation.copy(
+                            reviewState = SmartInputReviewUiState(
+                                isReviewing = false,
+                                result = fallbackResult,
+                                errorMessage = if (fallbackResult == null) {
+                                    err.localizedMessage ?: "Não foi possível revisar o texto agora."
+                                } else {
+                                    null
+                                }
+                            )
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyChatReviewText(reviewedText: String) {
+        val clean = reviewedText.trim()
+        chatReviewJob?.cancel()
+        if (clean.isNotBlank()) {
+            onSourceTextChanged(clean, ChatInputOrigin.TYPED)
+        } else {
+            dismissChatReview()
+        }
+    }
+
+    fun dismissChatReview() {
+        chatReviewJob?.cancel()
+        _uiState.update {
+            it.copy(
+                textTranslation = it.textTranslation.copy(
+                    reviewState = SmartInputReviewUiState()
+                )
             )
         }
     }
@@ -5426,8 +5673,14 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         demoTurnJob?.cancel()
         liveVoiceTranslationJob?.cancel()
         finalVoiceTranslationJob?.cancel()
+        chatReviewJob?.cancel()
+        chatbotReviewJob?.cancel()
+        chatbotLangDetectJob?.cancel()
+        chatDictationBaseDraft = ""
         chatbotDictationBaseDraft = ""
         speechRecognizerManager.stopListening()
+        shortAudioClipRecorder.cancelRecording()
+        shortAudioClipPlayer.stop()
         if (recorder.isRecording.value) {
             recorder.stopStreaming()
         }
@@ -5444,16 +5697,77 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 status = TranslationStatus.IDLE,
                 isTtsSpeaking = false,
                 originalText = if (clearProvisional) "" else current.originalText,
-                textTranslation = current.textTranslation.copy(isDictating = false),
-                aiChatbot = current.aiChatbot.copy(isDictating = false)
+                textTranslation = current.textTranslation.copy(
+                    isDictating = false,
+                    dictationStatus = DictationStatus.IDLE
+                ),
+                aiChatbot = current.aiChatbot.copy(
+                    isDictating = false,
+                    dictationStatus = DictationStatus.IDLE
+                )
             )
         }
         scheduleAutoCollapseIfEligible()
     }
 
     fun updateChatbotDraft(text: String) {
+        chatbotReviewJob?.cancel()
         _uiState.update { state ->
-            state.copy(aiChatbot = state.aiChatbot.copy(draftText = text))
+            state.copy(
+                aiChatbot = state.aiChatbot.copy(
+                    draftText = text,
+                    reviewState = SmartInputReviewUiState(),
+                    dictationStatus = if (text.isBlank() && state.aiChatbot.dictationStatus == DictationStatus.PAUSED) {
+                        DictationStatus.IDLE
+                    } else {
+                        state.aiChatbot.dictationStatus
+                    },
+                    detectedInputLanguageCode = if (text.isBlank()) null else state.aiChatbot.detectedInputLanguageCode,
+                    detectedInputLanguageName = if (text.isBlank()) null else state.aiChatbot.detectedInputLanguageName
+                )
+            )
+        }
+        scheduleChatbotLanguageDetection(text)
+    }
+
+    private fun scheduleChatbotLanguageDetection(text: String) {
+        chatbotLangDetectJob?.cancel()
+        val trimmed = text.trim()
+        if (trimmed.length < 4) {
+            _uiState.update { state ->
+                state.copy(
+                    aiChatbot = state.aiChatbot.copy(
+                        detectedInputLanguageCode = null,
+                        detectedInputLanguageName = null
+                    )
+                )
+            }
+            return
+        }
+        chatbotLangDetectJob = viewModelScope.launch {
+            delay(220L)
+            val detected = try {
+                languageDetectorOverride?.invoke(trimmed, null)
+                    ?: languageDetectionManager.identifyLanguage(
+                        text = trimmed,
+                        recognizerHintTag = speechRecognizerManager.getLastDetectedLanguageTag(),
+                        preferredLanguages = activeTextPreferredDetectionSet()
+                    )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (_uiState.value.aiChatbot.draftText.trim() != trimmed) return@launch
+            val langInfo = detected?.let { AvailableLanguages.find(it) }
+            _uiState.update { state ->
+                state.copy(
+                    aiChatbot = state.aiChatbot.copy(
+                        detectedInputLanguageCode = langInfo?.code,
+                        detectedInputLanguageName = langInfo?.displayName
+                    )
+                )
+            }
         }
     }
 
@@ -5463,12 +5777,45 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             stopChatbotDictation()
             return
         }
-        if (current.aiChatbot.isSending) return
+        startOrResumeChatbotDictation()
+    }
+
+    fun pauseChatbotDictation() {
+        val current = _uiState.value.aiChatbot
+        if (!current.isDictating) return
+        chatbotDictationBaseDraft = current.draftText.trim()
+        _uiState.update { state ->
+            state.copy(
+                aiChatbot = state.aiChatbot.copy(
+                    isDictating = false,
+                    dictationStatus = DictationStatus.PAUSED
+                )
+            )
+        }
+        speechRecognizerManager.stopListening()
+    }
+
+    fun togglePauseResumeChatbotDictation() {
+        when (_uiState.value.aiChatbot.dictationStatus) {
+            DictationStatus.LISTENING -> pauseChatbotDictation()
+            DictationStatus.PAUSED -> startOrResumeChatbotDictation()
+            DictationStatus.IDLE -> toggleChatbotDictation()
+        }
+    }
+
+    fun finishChatbotDictation() {
+        stopChatbotDictation()
+    }
+
+    private fun startOrResumeChatbotDictation() {
+        val current = _uiState.value
+        if (current.aiChatbot.isSending || current.aiChatbot.audioClipRecording.isRecording) return
         if (!checkMicPermission()) return
 
         audioCoordinator.stop()
         player.stop()
         chatbotVoicePlayer.stop()
+        shortAudioClipPlayer.stop()
         if (current.textTranslation.isDictating) {
             stopChatDictation()
         }
@@ -5481,35 +5828,294 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             current.voiceSourceLanguage
         }
+        val allowedTags = activeTextPreferredDetectionSet()
+            .map { SpeechRecognizerManager.mapLanguageToTag(it) }
+            .distinct()
+            .take(4)
         chatbotDictationBaseDraft = current.aiChatbot.draftText.trim()
         _uiState.update { state ->
             state.copy(
                 aiChatbot = state.aiChatbot.copy(
                     isDictating = true,
+                    dictationStatus = DictationStatus.LISTENING,
                     errorMessage = null
                 )
             )
         }
         speechRecognizerManager.startListening(
             languageCode = dictationLang,
-            continuous = false
+            continuous = false,
+            autoDetectLanguage = true,
+            allowedLanguageTags = allowedTags
         )
     }
 
     fun stopChatbotDictation() {
         chatbotDictationBaseDraft = ""
-        if (_uiState.value.aiChatbot.isDictating) {
-            speechRecognizerManager.stopListening()
+        speechRecognizerManager.stopListening()
+        _uiState.update { state ->
+            state.copy(
+                aiChatbot = state.aiChatbot.copy(
+                    isDictating = false,
+                    dictationStatus = DictationStatus.IDLE
+                )
+            )
+        }
+    }
+
+    fun requestChatbotTextReview() {
+        val current = _uiState.value.aiChatbot
+        val raw = current.draftText.trim()
+        if (raw.length < 3 || current.isDictating || current.isSending || current.reviewState.isReviewing) return
+
+        val langHint = current.detectedInputLanguageCode ?: "pt-BR"
+        val local = SmartInputTextProcessor.analyzeLocalHygiene(raw, langHint)
+        val online = isNetworkAvailable()
+        val shouldCallAi = online && raw.split(Regex("\\s+")).count { it.isNotBlank() } >= 2
+
+        chatbotReviewJob?.cancel()
+        if (!shouldCallAi) {
+            val result = SmartInputReviewResult(
+                originalText = raw,
+                correctedText = local.cleanedText,
+                reformulatedText = null,
+                changeSummary = if (local.hasImprovements) {
+                    "Ajustes locais prontos para aplicar."
+                } else {
+                    "Texto revisado localmente — tudo certo."
+                },
+                isAiGenerated = false,
+                badges = local.summaryBadges
+            )
             _uiState.update { state ->
-                state.copy(aiChatbot = state.aiChatbot.copy(isDictating = false))
+                state.copy(
+                    aiChatbot = state.aiChatbot.copy(
+                        reviewState = SmartInputReviewUiState(isReviewing = false, result = result)
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                aiChatbot = state.aiChatbot.copy(
+                    reviewState = SmartInputReviewUiState(isReviewing = true)
+                )
+            )
+        }
+        chatbotReviewJob = viewModelScope.launch {
+            val request = SmartInputReviewRequest(
+                text = raw,
+                languageHintCode = langHint,
+                includeReformulation = true
+            )
+            val outcome = smartInputReviewOverride?.invoke(request)
+                ?: smartInputReviewService.reviewText(request)
+            outcome.onSuccess { aiResult ->
+                _uiState.update { state ->
+                    state.copy(
+                        aiChatbot = state.aiChatbot.copy(
+                            reviewState = SmartInputReviewUiState(isReviewing = false, result = aiResult)
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val fallbackResult = if (local.hasImprovements) {
+                    SmartInputReviewResult(
+                        originalText = raw,
+                        correctedText = local.cleanedText,
+                        reformulatedText = null,
+                        changeSummary = "Revisão local disponível (IA indisponível no momento).",
+                        isAiGenerated = false,
+                        badges = local.summaryBadges
+                    )
+                } else {
+                    null
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        aiChatbot = state.aiChatbot.copy(
+                            reviewState = SmartInputReviewUiState(
+                                isReviewing = false,
+                                result = fallbackResult,
+                                errorMessage = if (fallbackResult == null) {
+                                    err.localizedMessage ?: "Não foi possível revisar o texto agora."
+                                } else {
+                                    null
+                                }
+                            )
+                        )
+                    )
+                }
             }
         }
+    }
+
+    fun applyChatbotReviewText(reviewedText: String) {
+        val clean = reviewedText.trim()
+        chatbotReviewJob?.cancel()
+        if (clean.isNotBlank()) {
+            updateChatbotDraft(clean)
+        } else {
+            dismissChatbotReview()
+        }
+    }
+
+    fun dismissChatbotReview() {
+        chatbotReviewJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                aiChatbot = state.aiChatbot.copy(reviewState = SmartInputReviewUiState())
+            )
+        }
+    }
+
+    fun attachChatbotCapturedBitmap(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val normalized = withContext(Dispatchers.Default) {
+                ImagePreparationHelper.normalizeCapturedBitmap(
+                    bitmap = bitmap,
+                    rotationDegrees = 0,
+                    maxDimensionPx = ImagePreparationHelper.resolveVisionMaxDimensionPx(
+                        width = bitmap.width,
+                        height = bitmap.height
+                    )
+                )
+            }
+            addChatbotAttachment(
+                SmartInputAttachment.ImageAttachment(
+                    id = "img_${java.util.UUID.randomUUID()}",
+                    displayName = "Foto da câmera",
+                    sizeBytes = normalized.allocationByteCount.toLong(),
+                    bitmap = normalized,
+                    widthPx = normalized.width,
+                    heightPx = normalized.height
+                )
+            )
+        }
+    }
+
+    fun attachChatbotImageFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val decoded = imageUriDecoderOverride?.invoke(uri) ?: withContext(Dispatchers.IO) {
+                ImagePreparationHelper.decodeAndNormalizeUri(getApplication(), uri)
+            }
+            if (decoded == null) {
+                val msg = getApplication<Application>().getString(com.example.R.string.chat_image_load_error)
+                _uiState.update { state ->
+                    state.copy(aiChatbot = state.aiChatbot.copy(errorMessage = msg))
+                }
+                return@launch
+            }
+            addChatbotAttachment(
+                SmartInputAttachment.ImageAttachment(
+                    id = "img_${java.util.UUID.randomUUID()}",
+                    displayName = "Imagem da galeria",
+                    sizeBytes = decoded.allocationByteCount.toLong(),
+                    bitmap = decoded,
+                    widthPx = decoded.width,
+                    heightPx = decoded.height
+                )
+            )
+        }
+    }
+
+    private fun addChatbotAttachment(attachment: SmartInputAttachment) {
+        val currentAttachments = _uiState.value.aiChatbot.pendingAttachments
+        if (currentAttachments.size >= 3) {
+            if (attachment is SmartInputAttachment.AudioAttachment) {
+                shortAudioClipRecorder.deleteAttachmentFile(attachment.filePath)
+            }
+            val limitMsg = getApplication<Application>().getString(com.example.R.string.chatbot_attachment_limit_error)
+            _uiState.update { state ->
+                state.copy(aiChatbot = state.aiChatbot.copy(errorMessage = limitMsg))
+            }
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                aiChatbot = state.aiChatbot.copy(
+                    pendingAttachments = state.aiChatbot.pendingAttachments + attachment,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun removeChatbotAttachment(attachmentId: String) {
+        val removed = _uiState.value.aiChatbot.pendingAttachments.firstOrNull { it.id == attachmentId }
+        if (removed is SmartInputAttachment.AudioAttachment) {
+            if (_uiState.value.aiChatbot.playingAttachmentId == removed.id) {
+                shortAudioClipPlayer.stop()
+            }
+            shortAudioClipRecorder.deleteAttachmentFile(removed.filePath)
+        }
+        _uiState.update { state ->
+            state.copy(
+                aiChatbot = state.aiChatbot.copy(
+                    pendingAttachments = state.aiChatbot.pendingAttachments.filterNot { it.id == attachmentId }
+                )
+            )
+        }
+    }
+
+    fun startChatbotAudioClipRecording() {
+        val current = _uiState.value
+        if (current.aiChatbot.isSending || current.aiChatbot.audioClipRecording.isRecording) return
+        if (current.aiChatbot.pendingAttachments.size >= 3) {
+            val limitMsg = getApplication<Application>().getString(com.example.R.string.chatbot_attachment_limit_error)
+            _uiState.update { state ->
+                state.copy(aiChatbot = state.aiChatbot.copy(errorMessage = limitMsg))
+            }
+            return
+        }
+        if (!checkMicPermission()) return
+        if (current.aiChatbot.isDictating) {
+            stopChatbotDictation()
+        }
+        if (current.textTranslation.isDictating) {
+            stopChatDictation()
+        }
+        if (current.isContinuousLocked || recorder.isRecording.value) {
+            stopContinuous()
+        }
+        audioCoordinator.stop()
+        player.stop()
+        chatbotVoicePlayer.stop()
+        shortAudioClipPlayer.stop()
+        shortAudioClipRecorder.startRecording()
+    }
+
+    fun cancelChatbotAudioClipRecording() {
+        shortAudioClipRecorder.cancelRecording()
+    }
+
+    fun finishAndAttachChatbotAudioClip() {
+        val clip = shortAudioClipRecorder.stopAndBuildAttachment()
+        if (clip == null) {
+            val msg = getApplication<Application>().getString(com.example.R.string.chatbot_audio_clip_too_short)
+            _uiState.update { state ->
+                state.copy(aiChatbot = state.aiChatbot.copy(errorMessage = msg))
+            }
+            return
+        }
+        addChatbotAttachment(clip)
+    }
+
+    fun togglePlayChatbotAttachment(attachment: SmartInputAttachment.AudioAttachment) {
+        audioCoordinator.stop()
+        player.stop()
+        chatbotVoicePlayer.stop()
+        shortAudioClipPlayer.togglePlayback(attachment.id, attachment.filePath)
     }
 
     fun toggleSpeakChatbotMessage(messageId: String, text: String, languageCode: String) {
         if (_uiState.value.aiChatbot.isDictating) {
             stopChatbotDictation()
         }
+        shortAudioClipPlayer.stop()
         chatbotVoicePlayer.togglePlayback(
             messageId = messageId,
             rawMarkdownText = text,
@@ -5537,24 +6143,59 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onChatbotDismissed() {
         stopChatbotDictation()
+        shortAudioClipRecorder.cancelRecording()
+        shortAudioClipPlayer.stop()
         chatbotVoicePlayer.stop()
         setChatbotExpanded(false)
     }
 
     fun sendChatbotMessage(rawText: String, clearDraft: Boolean = true) {
-        val cleanPrompt = FirebaseAiChatbotService.sanitizeChatInput(rawText)
-        if (cleanPrompt.isBlank()) return
         val currentState = _uiState.value
+        val attachments = currentState.aiChatbot.pendingAttachments
+        val cleanPrompt = FirebaseAiChatbotService.sanitizeChatInput(rawText)
+        if (cleanPrompt.isBlank() && attachments.isEmpty()) return
         if (currentState.aiChatbot.isSending) return
         if (currentState.aiChatbot.isDictating) {
             stopChatbotDictation()
         }
+        if (currentState.aiChatbot.audioClipRecording.isRecording) {
+            shortAudioClipRecorder.cancelRecording()
+        }
+        shortAudioClipPlayer.stop()
+        chatbotReviewJob?.cancel()
+
+        val app = getApplication<Application>()
+        val attachmentSummaries = attachments.map { item ->
+            when (item) {
+                is SmartInputAttachment.ImageAttachment -> ChatbotAttachmentSummary(
+                    kind = ChatbotAttachmentKind.IMAGE,
+                    label = item.displayName,
+                    detail = "${item.widthPx}×${item.heightPx}"
+                )
+                is SmartInputAttachment.AudioAttachment -> ChatbotAttachmentSummary(
+                    kind = ChatbotAttachmentKind.AUDIO,
+                    label = item.displayName,
+                    detail = SmartInputTextProcessor.formatDurationMmSs(item.durationMs)
+                )
+            }
+        }
+        val effectiveMessageText = when {
+            cleanPrompt.isNotBlank() -> cleanPrompt
+            attachments.any { it is SmartInputAttachment.ImageAttachment } &&
+                attachments.none { it is SmartInputAttachment.AudioAttachment } ->
+                app.getString(com.example.R.string.chatbot_attachment_only_image_label)
+            attachments.any { it is SmartInputAttachment.AudioAttachment } &&
+                attachments.none { it is SmartInputAttachment.ImageAttachment } ->
+                app.getString(com.example.R.string.chatbot_attachment_only_audio_label)
+            else -> "Imagem e áudio anexados"
+        }
 
         val currentMessages = currentState.aiChatbot.messages
         val reuseExistingFailedUserTurn =
-            currentState.aiChatbot.lastFailedPrompt == cleanPrompt &&
+            attachments.isEmpty() &&
+                currentState.aiChatbot.lastFailedPrompt == effectiveMessageText &&
                 currentMessages.lastOrNull()?.role == ChatbotRole.USER &&
-                currentMessages.lastOrNull()?.text == cleanPrompt
+                currentMessages.lastOrNull()?.text == effectiveMessageText
 
         val historyBeforeTurn = if (reuseExistingFailedUserTurn) {
             currentMessages.dropLast(1)
@@ -5568,7 +6209,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             ChatbotMessage(
                 id = "user_${java.util.UUID.randomUUID()}",
                 role = ChatbotRole.USER,
-                text = cleanPrompt
+                text = effectiveMessageText,
+                attachments = attachmentSummaries
             )
         }
 
@@ -5577,7 +6219,7 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(isNetworkOnline = online) }
         }
         if (!online) {
-            val offlineMsg = getApplication<Application>().getString(com.example.R.string.chatbot_offline_error)
+            val offlineMsg = app.getString(com.example.R.string.chatbot_offline_error)
             _uiState.update { state ->
                 state.copy(
                     aiChatbot = state.aiChatbot.copy(
@@ -5585,7 +6227,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                         draftText = if (clearDraft) "" else state.aiChatbot.draftText,
                         isSending = false,
                         errorMessage = offlineMsg,
-                        lastFailedPrompt = cleanPrompt
+                        lastFailedPrompt = effectiveMessageText,
+                        reviewState = SmartInputReviewUiState()
                     )
                 )
             }
@@ -5605,15 +6248,21 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                 aiChatbot = state.aiChatbot.copy(
                     messages = historyBeforeTurn + userMsg + placeholderAssistant,
                     draftText = if (clearDraft) "" else state.aiChatbot.draftText,
+                    pendingAttachments = if (clearDraft) emptyList() else state.aiChatbot.pendingAttachments,
                     isSending = true,
                     errorMessage = null,
-                    lastFailedPrompt = null
+                    lastFailedPrompt = null,
+                    reviewState = SmartInputReviewUiState(),
+                    detectedInputLanguageCode = if (clearDraft) null else state.aiChatbot.detectedInputLanguageCode,
+                    detectedInputLanguageName = if (clearDraft) null else state.aiChatbot.detectedInputLanguageName
                 )
             )
         }
 
         launchChatbotStreamingTurn(
             userMsg = userMsg,
+            rawPromptText = cleanPrompt,
+            attachments = attachments,
             historyBeforeTurn = historyBeforeTurn,
             assistantId = assistantId,
             shouldPersistUserMsg = true
@@ -5701,6 +6350,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
         launchChatbotStreamingTurn(
             userMsg = userMsg,
+            rawPromptText = userMsg.text,
+            attachments = emptyList(),
             historyBeforeTurn = historyBeforeTurn,
             assistantId = newAssistantId,
             shouldPersistUserMsg = false
@@ -5709,6 +6360,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun launchChatbotStreamingTurn(
         userMsg: ChatbotMessage,
+        rawPromptText: String,
+        attachments: List<SmartInputAttachment>,
         historyBeforeTurn: List<ChatbotMessage>,
         assistantId: String,
         shouldPersistUserMsg: Boolean
@@ -5722,18 +6375,38 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         val srcInfo = AvailableLanguages.find(srcCode)
         val tgtInfo = AvailableLanguages.find(tgtCode)
 
-        val request = AiChatbotRequest(
-            prompt = userMsg.text,
-            history = historyBeforeTurn,
-            sourceLanguageCode = srcInfo.code,
-            sourceLanguageName = srcInfo.displayName,
-            targetLanguageCode = tgtInfo.code,
-            targetLanguageName = tgtInfo.displayName
-        )
-
         chatbotActiveStreamAssistantId = assistantId
         aiChatbotJob?.cancel()
         aiChatbotJob = viewModelScope.launch {
+            val imageAttachments = attachments
+                .filterIsInstance<SmartInputAttachment.ImageAttachment>()
+                .map { it.bitmap }
+            val audioFilesToCleanup = mutableListOf<String>()
+            val audioAttachments = withContext(Dispatchers.IO) {
+                attachments.filterIsInstance<SmartInputAttachment.AudioAttachment>().mapNotNull { clip ->
+                    audioFilesToCleanup.add(clip.filePath)
+                    runCatching {
+                        val file = java.io.File(clip.filePath)
+                        if (file.exists() && file.length() in 1L..ShortAudioClipRecorder.MAX_CLIP_BYTES) {
+                            AudioInlineAttachment(bytes = file.readBytes(), mimeType = clip.mimeType)
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                }
+            }
+
+            val request = AiChatbotRequest(
+                prompt = rawPromptText,
+                history = historyBeforeTurn,
+                sourceLanguageCode = srcInfo.code,
+                sourceLanguageName = srcInfo.displayName,
+                targetLanguageCode = tgtInfo.code,
+                targetLanguageName = tgtInfo.displayName,
+                imageAttachments = imageAttachments,
+                audioAttachments = audioAttachments
+            )
+
             val activeConversationId = ensureActiveChatbotConversationId(userMsg.text)
             if (shouldPersistUserMsg && activeConversationId != null) {
                 try {
@@ -5828,6 +6501,9 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
                     errorMessage = surfacedError
                 )
             } finally {
+                audioFilesToCleanup.forEach { path ->
+                    shortAudioClipRecorder.deleteAttachmentFile(path)
+                }
                 if (chatbotActiveStreamAssistantId == assistantId) {
                     chatbotActiveStreamAssistantId = null
                 }
@@ -5980,13 +6656,22 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         aiChatbotJob = null
         chatbotActiveStreamAssistantId = null
         stopChatbotDictation()
+        shortAudioClipRecorder.cancelRecording()
+        shortAudioClipRecorder.purgeAllCachedClips()
+        shortAudioClipPlayer.stop()
         chatbotVoicePlayer.stop()
+        chatbotReviewJob?.cancel()
+        chatbotLangDetectJob?.cancel()
         _uiState.update { state ->
             state.copy(
                 aiChatbot = state.aiChatbot.copy(
                     activeConversationId = null,
                     messages = emptyList(),
                     draftText = "",
+                    pendingAttachments = emptyList(),
+                    reviewState = SmartInputReviewUiState(),
+                    detectedInputLanguageCode = null,
+                    detectedInputLanguageName = null,
                     isSending = false,
                     errorMessage = null,
                     lastFailedPrompt = null
@@ -7097,6 +7782,9 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         learnFeedJob?.cancel()
         learnSyncJob?.cancel()
         learnSequenceJob?.cancel()
+        chatReviewJob?.cancel()
+        chatbotReviewJob?.cancel()
+        chatbotLangDetectJob?.cancel()
         liveVoiceTranslationJob?.cancel()
         finalVoiceTranslationJob?.cancel()
         autoCollapseJob?.cancel()
@@ -7118,6 +7806,8 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
             networkCallback = null
         }
         speechRecognizerManager.destroy()
+        shortAudioClipRecorder.release()
+        shortAudioClipPlayer.stop()
         chatbotVoicePlayer.release()
         audioCoordinator.shutdown()
         recorder.release()

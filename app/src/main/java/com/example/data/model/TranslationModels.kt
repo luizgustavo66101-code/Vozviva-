@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import com.example.data.input.DictationStatus
+import com.example.data.input.SmartInputReviewUiState
 import java.text.Normalizer
 
 enum class TranslationStatus {
@@ -219,6 +221,8 @@ data class TextTranslationState(
     val manualNaturalizeEventId: Long = 0L,
     val isManualNaturalizeConfirmed: Boolean = false,
     val isDictating: Boolean = false,
+    val dictationStatus: DictationStatus = DictationStatus.IDLE,
+    val reviewState: SmartInputReviewUiState = SmartInputReviewUiState(),
     val isAwaitingLongTextConfirmation: Boolean = false,
     val lastInputOrigin: ChatInputOrigin = ChatInputOrigin.TYPED,
     val errorMessage: String? = null,

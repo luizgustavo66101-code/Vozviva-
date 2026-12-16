@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import android.graphics.Bitmap
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -26,11 +27,28 @@ enum class ChatbotRole {
     ASSISTANT
 }
 
+enum class ChatbotAttachmentKind {
+    IMAGE,
+    AUDIO
+}
+
+data class ChatbotAttachmentSummary(
+    val kind: ChatbotAttachmentKind,
+    val label: String,
+    val detail: String = ""
+)
+
+data class AudioInlineAttachment(
+    val bytes: ByteArray,
+    val mimeType: String
+)
+
 data class ChatbotMessage(
     val id: String,
     val role: ChatbotRole,
     val text: String,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    val attachments: List<ChatbotAttachmentSummary> = emptyList()
 )
 
 data class AiChatbotRequest(
@@ -39,7 +57,9 @@ data class AiChatbotRequest(
     val sourceLanguageCode: String,
     val sourceLanguageName: String,
     val targetLanguageCode: String,
-    val targetLanguageName: String
+    val targetLanguageName: String,
+    val imageAttachments: List<Bitmap> = emptyList(),
+    val audioAttachments: List<AudioInlineAttachment> = emptyList()
 )
 
 interface AiChatbotService {
@@ -217,7 +237,18 @@ class FirebaseAiChatbotService : AiChatbotService {
 
     override fun streamReply(request: AiChatbotRequest): Flow<String> = flow {
         val cleanPrompt = sanitizeChatInput(request.prompt, DEFAULT_MAX_PROMPT_CHARS)
-        require(cleanPrompt.isNotBlank()) { "A mensagem não pode estar vazia." }
+        val hasMedia = request.imageAttachments.isNotEmpty() || request.audioAttachments.isNotEmpty()
+        require(cleanPrompt.isNotBlank() || hasMedia) { "A mensagem não pode estar vazia." }
+
+        val effectivePrompt = when {
+            cleanPrompt.isNotBlank() -> cleanPrompt
+            request.imageAttachments.isNotEmpty() && request.audioAttachments.isNotEmpty() ->
+                "Analise a imagem e o áudio enviados no contexto de aprendizado e tradução de idiomas."
+            request.imageAttachments.isNotEmpty() ->
+                "Analise o texto e o contexto desta imagem para o usuário, explicando significado, tom ou expressão natural quando útil."
+            else ->
+                "Ouça este áudio enviado pelo usuário. Transcreva brevemente o que foi dito e dê feedback natural sobre pronúncia, significado ou equivalência idiomática."
+        }
 
         val boundedContext = selectContextWindowForModel(request.history)
         val systemGuide = buildSystemGuide(request)
@@ -226,7 +257,7 @@ class FirebaseAiChatbotService : AiChatbotService {
             add(content("user") { text(systemGuide) })
             add(
                 content("model") {
-                    text("Oi! Eu sou a Ana e está tudo ótimo por aqui. Pode mandar sua dúvida sobre expressões, traduções, pronúncia ou qualquer assunto.")
+                    text("Oi! Eu sou a Ana e está tudo ótimo por aqui. Pode mandar sua dúvida sobre expressões, traduções, pronúncia, imagens ou áudios.")
                 }
             )
             boundedContext.forEach { msg ->
@@ -235,11 +266,24 @@ class FirebaseAiChatbotService : AiChatbotService {
             }
         }
 
+        val userTurnContent = content("user") {
+            request.imageAttachments.forEach { bmp ->
+                image(bmp)
+            }
+            request.audioAttachments.forEach { audio ->
+                inlineData(audio.bytes, audio.mimeType)
+            }
+            text(effectivePrompt)
+        }
+
+        val chosenPrimary = if (hasMedia) fallbackModel else primaryModel
+        val chosenFallback = if (hasMedia) primaryModel else fallbackModel
+
         suspend fun streamFrom(targetModel: GenerativeModel, timeoutMs: Long): Boolean {
             var emittedAny = false
             withTimeout(timeoutMs) {
                 val chat = targetModel.startChat(history = sdkHistory)
-                chat.sendMessageStream(cleanPrompt).collect { chunk ->
+                chat.sendMessageStream(userTurnContent).collect { chunk ->
                     val delta = chunk.text.orEmpty()
                     if (delta.isNotEmpty()) {
                         emittedAny = true
@@ -252,12 +296,12 @@ class FirebaseAiChatbotService : AiChatbotService {
 
         var emittedFromPrimary = false
         try {
-            emittedFromPrimary = streamFrom(primaryModel, PRIMARY_REQUEST_TIMEOUT_MS)
+            emittedFromPrimary = streamFrom(chosenPrimary, PRIMARY_REQUEST_TIMEOUT_MS)
         } catch (e: TimeoutCancellationException) {
             if (emittedFromPrimary) throw e
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary Ana model timed out after ${PRIMARY_REQUEST_TIMEOUT_MS}ms; failing over", e)
-            streamFrom(fallbackModel, FALLBACK_REQUEST_TIMEOUT_MS)
+            streamFrom(chosenFallback, FALLBACK_REQUEST_TIMEOUT_MS)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -266,7 +310,7 @@ class FirebaseAiChatbotService : AiChatbotService {
             }
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary Ana model hit transient error; failing over to fallback model", t)
-            streamFrom(fallbackModel, FALLBACK_REQUEST_TIMEOUT_MS)
+            streamFrom(chosenFallback, FALLBACK_REQUEST_TIMEOUT_MS)
         }
     }.flowOn(Dispatchers.IO)
 }

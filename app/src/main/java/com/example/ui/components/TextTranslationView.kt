@@ -100,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import com.example.data.dictionary.PhrasebookCatalog
+import com.example.data.input.DictationStatus
 import com.example.data.mlkit.BilateralLanguageResolver
 import com.example.data.model.AvailableLanguages
 import com.example.data.model.ChatInputOrigin
@@ -180,6 +181,11 @@ fun TextTranslationView(
     onExpandFullScreen: (() -> Unit)? = null,
     onOpenCamera: () -> Unit = {},
     onOpenGallery: () -> Unit = {},
+    onPauseResumeDictation: () -> Unit = {},
+    onFinishDictation: () -> Unit = {},
+    onRequestTextReview: () -> Unit = {},
+    onApplyReviewText: (String) -> Unit = {},
+    onDismissReview: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -876,7 +882,7 @@ fun TextTranslationView(
 
         // 5 & 6. Suggested Phrases Header + Horizontal Chips (collapses while typing/dictating so the card expands)
         AnimatedVisibility(
-            visible = state.sourceText.isBlank() && !state.isDictating,
+            visible = state.sourceText.isBlank() && state.dictationStatus == DictationStatus.IDLE,
             enter = fadeIn(tween(180)) + expandVertically(),
             exit = fadeOut(tween(150)) + shrinkVertically()
         ) {
@@ -1450,6 +1456,25 @@ fun TextTranslationView(
             }
         }
 
+        val showReviewChip = state.sourceText.trim().length >= 3 &&
+            state.dictationStatus != DictationStatus.LISTENING
+
+        if (!isComposerExpanded) {
+            SmartInputDictationBanner(
+                status = state.dictationStatus,
+                tagPrefix = "chat",
+                onPauseOrResume = onPauseResumeDictation,
+                onFinish = onFinishDictation
+            )
+            SmartInputReviewCard(
+                reviewState = state.reviewState,
+                tagPrefix = "chat",
+                onApplyCorrected = onApplyReviewText,
+                onApplyReformulated = onApplyReviewText,
+                onDismiss = onDismissReview
+            )
+        }
+
         Surface(
             shape = RoundedCornerShape(if (isComposerExpanded) 22.dp else 28.dp),
             color = Color(0xFF0E1624),
@@ -1457,6 +1482,7 @@ fun TextTranslationView(
                 width = 1.dp,
                 color = when {
                     state.isDictating -> StatusGreen.copy(alpha = 0.6f)
+                    state.dictationStatus == DictationStatus.PAUSED -> Color(0xFF5AC8FA).copy(alpha = 0.65f)
                     state.isAwaitingLongTextConfirmation -> AppleBlue.copy(alpha = 0.65f)
                     isComposerExpanded -> AppleBlue.copy(alpha = 0.42f)
                     else -> Color.White.copy(alpha = 0.14f)
@@ -1469,12 +1495,13 @@ fun TextTranslationView(
                 .testTag("chat_composer_bar")
         ) {
             if (!isComposerExpanded) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                     plusMenuButton()
 
                     Box(
@@ -1523,8 +1550,34 @@ fun TextTranslationView(
                         }
                     }
 
-                    micButton()
-                    sendButton()
+                        micButton()
+                        sendButton()
+                    }
+                    AnimatedVisibility(
+                        visible = showReviewChip,
+                        enter = fadeIn(tween(150)) + expandVertically(),
+                        exit = fadeOut(tween(120)) + shrinkVertically()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 10.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SmartInputReviewChip(
+                                enabled = !state.isTranslating,
+                                isReviewing = state.reviewState.isReviewing,
+                                tag = "btn_chat_review",
+                                onClick = {
+                                    textToolbar.hide()
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    onRequestTextReview()
+                                }
+                            )
+                        }
+                    }
                 }
             } else {
                 Column(
@@ -1610,6 +1663,26 @@ fun TextTranslationView(
                         sharedTextField(true)
                     }
 
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp)
+                    ) {
+                        SmartInputDictationBanner(
+                            status = state.dictationStatus,
+                            tagPrefix = "chat_expanded",
+                            onPauseOrResume = onPauseResumeDictation,
+                            onFinish = onFinishDictation
+                        )
+                        SmartInputReviewCard(
+                            reviewState = state.reviewState,
+                            tagPrefix = "chat_expanded",
+                            onApplyCorrected = onApplyReviewText,
+                            onApplyReformulated = onApplyReviewText,
+                            onDismiss = onDismissReview
+                        )
+                    }
+
                     HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
                     // Expanded footer toolbar kept visible above the virtual keyboard
@@ -1617,10 +1690,24 @@ fun TextTranslationView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         plusMenuButton()
                         clearButton()
+                        if (showReviewChip) {
+                            SmartInputReviewChip(
+                                enabled = !state.isTranslating,
+                                isReviewing = state.reviewState.isReviewing,
+                                tag = "btn_chat_expanded_review",
+                                onClick = {
+                                    textToolbar.hide()
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    onRequestTextReview()
+                                }
+                            )
+                        }
                         Spacer(modifier = Modifier.weight(1f))
                         micButton()
                         sendButton()
