@@ -2,12 +2,17 @@ package com.example.data.cloud
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialInterruptedException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -15,8 +20,10 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -132,13 +139,78 @@ class GoogleAuthManager(context: Context) : CloudAuthGateway {
         }
     }
 
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext?.findActivity()
+        else -> null
+    }
+
+    internal fun classifySignInFailure(t: Throwable): GoogleSignInOutcome {
+        if (t is GetCredentialCancellationException) {
+            val detail = (t.errorMessage?.toString() ?: t.message).orEmpty()
+            val normalized = detail.lowercase()
+            val looksLikeConfigOrSystemFailure =
+                normalized.contains("developer") ||
+                    normalized.contains("signature") ||
+                    normalized.contains("sha") ||
+                    normalized.contains("whitelist") ||
+                    normalized.contains("config") ||
+                    normalized.contains("10:") ||
+                    normalized.contains("16:") ||
+                    normalized.contains("reauth") ||
+                    normalized.contains("network") ||
+                    normalized.contains("calling package") ||
+                    normalized.contains("caller not")
+            return if (looksLikeConfigOrSystemFailure) {
+                Log.e(TAG, "Google Sign-In aborted with system/config error: $detail", t)
+                GoogleSignInOutcome.Error(
+                    "${appContext.getString(R.string.account_auth_provider_config_error)} ($detail)"
+                )
+            } else {
+                Log.w(TAG, "Google Sign-In cancelled or dismissed: $detail", t)
+                GoogleSignInOutcome.Cancelled
+            }
+        }
+
+        val message = when (t) {
+            is NoCredentialException -> appContext.getString(R.string.account_auth_no_credential)
+            is GetCredentialProviderConfigurationException -> {
+                val detail = t.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                if (detail != null) {
+                    "${appContext.getString(R.string.account_auth_provider_config_error)} ($detail)"
+                } else {
+                    appContext.getString(R.string.account_auth_provider_config_error)
+                }
+            }
+            is GetCredentialUnsupportedException -> appContext.getString(R.string.account_auth_unsupported)
+            is GetCredentialInterruptedException -> appContext.getString(R.string.account_auth_interrupted)
+            is FirebaseNetworkException -> appContext.getString(R.string.account_auth_network_error)
+            is FirebaseAuthException -> {
+                val detail = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: appContext.getString(R.string.account_auth_failed)
+                "$detail (${t.errorCode})"
+            }
+            is GetCredentialException -> {
+                t.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: appContext.getString(R.string.account_auth_failed)
+            }
+            else -> {
+                t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: appContext.getString(R.string.account_auth_failed)
+            }
+        }
+        Log.e(TAG, "Google Sign-In failed (${t::class.java.simpleName}): $message", t)
+        return GoogleSignInOutcome.Error(message)
+    }
+
     suspend fun signInWithGoogle(activityContext: Context): GoogleSignInOutcome {
         val auth = ensureFirebaseInitialized()
             ?: return GoogleSignInOutcome.Error(appContext.getString(R.string.account_auth_unavailable))
         val clientId = resolveWebClientId()
             ?: return GoogleSignInOutcome.Error(appContext.getString(R.string.account_auth_config_missing))
 
-        val uiContext = (activityContext as? Activity) ?: activityContext
+        val uiContext = activityContext.findActivity() ?: activityContext
         return try {
             val credentialManager = CredentialManager.create(uiContext)
             val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -161,18 +233,8 @@ class GoogleAuthManager(context: Context) : CloudAuthGateway {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            GoogleSignInOutcome.Cancelled
-        } catch (e: NoCredentialException) {
-            Log.w(TAG, "No Google credential available on device: ${e.message}", e)
-            GoogleSignInOutcome.Error(appContext.getString(R.string.account_auth_no_credential))
         } catch (t: Throwable) {
-            Log.e(TAG, "Google Sign-In failed", t)
-            GoogleSignInOutcome.Error(
-                t.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: appContext.getString(R.string.account_auth_failed)
-            )
+            classifySignInFailure(t)
         }
     }
 
@@ -197,7 +259,7 @@ class GoogleAuthManager(context: Context) : CloudAuthGateway {
     private suspend fun requestGoogleCredential(activityContext: Context): Pair<AuthCredential?, AccountDeleteOutcome?> {
         val clientId = resolveWebClientId()
             ?: return null to AccountDeleteOutcome.Error(appContext.getString(R.string.account_auth_config_missing))
-        val uiContext = (activityContext as? Activity) ?: activityContext
+        val uiContext = activityContext.findActivity() ?: activityContext
         return try {
             val credentialManager = CredentialManager.create(uiContext)
             val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()

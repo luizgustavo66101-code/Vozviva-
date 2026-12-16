@@ -395,17 +395,19 @@ private fun DrawerAccountCard(
     onClick: () -> Unit
 ) {
     val hasSyncError = accountSync.isSignedIn && accountSync.syncErrorMessage != null
+    val hasAuthError = !accountSync.isSignedIn && !accountSync.authErrorMessage.isNullOrBlank()
+    val hasAnyError = hasSyncError || hasAuthError
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = when {
-            hasSyncError -> DrawerPalette.ErrorRed.copy(alpha = 0.12f)
+            hasAnyError -> DrawerPalette.ErrorRed.copy(alpha = 0.12f)
             accountSync.isSignedIn -> DrawerPalette.CyanAccent.copy(alpha = 0.10f)
             else -> DrawerPalette.GlassCardSurface
         },
         border = BorderStroke(
             width = 0.85.dp,
             color = when {
-                hasSyncError -> DrawerPalette.ErrorRed.copy(alpha = 0.40f)
+                hasAnyError -> DrawerPalette.ErrorRed.copy(alpha = 0.40f)
                 accountSync.isSignedIn -> DrawerPalette.CyanAccent.copy(alpha = 0.32f)
                 else -> Color.White.copy(alpha = 0.14f)
             }
@@ -414,7 +416,7 @@ private fun DrawerAccountCard(
             .fillMaxWidth()
             .heightIn(min = 58.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = !accountSync.isAuthBusy, onClick = onClick)
             .testTag("drawer_account_card")
     ) {
         Row(
@@ -430,35 +432,43 @@ private fun DrawerAccountCard(
                     .clip(CircleShape)
                     .background(
                         when {
-                            hasSyncError -> DrawerPalette.ErrorRed.copy(alpha = 0.20f)
+                            hasAnyError -> DrawerPalette.ErrorRed.copy(alpha = 0.20f)
                             accountSync.isSignedIn -> DrawerPalette.CyanAccent.copy(alpha = 0.18f)
                             else -> DrawerPalette.IconContainerSurface
                         }
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = when {
-                        hasSyncError -> Icons.Outlined.CloudOff
-                        accountSync.isSignedIn -> Icons.Outlined.CloudDone
-                        else -> Icons.Outlined.AccountCircle
-                    },
-                    contentDescription = null,
-                    tint = when {
-                        hasSyncError -> DrawerPalette.ErrorRed
-                        accountSync.isSignedIn -> DrawerPalette.CyanAccent
-                        else -> DrawerPalette.TextSecondary
-                    },
-                    modifier = Modifier.size(19.dp)
-                )
+                if (accountSync.isAuthBusy) {
+                    CircularProgressIndicator(
+                        color = DrawerPalette.CyanAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(17.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = when {
+                            hasAnyError -> Icons.Outlined.CloudOff
+                            accountSync.isSignedIn -> Icons.Outlined.CloudDone
+                            else -> Icons.Outlined.AccountCircle
+                        },
+                        contentDescription = null,
+                        tint = when {
+                            hasAnyError -> DrawerPalette.ErrorRed
+                            accountSync.isSignedIn -> DrawerPalette.CyanAccent
+                            else -> DrawerPalette.TextSecondary
+                        },
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (accountSync.isSignedIn) {
-                        accountSync.displayName?.takeIf { it.isNotBlank() }
-                            ?: accountSync.email?.takeIf { it.isNotBlank() }
-                            ?: stringResource(R.string.account_signed_in_fallback_name)
+                        accountStateDisplayName(accountSync)
+                    } else if (accountSync.isAuthBusy) {
+                        stringResource(R.string.account_google_signing_in)
                     } else {
                         stringResource(R.string.account_drawer_sign_in_title)
                     },
@@ -476,12 +486,14 @@ private fun DrawerAccountCard(
                             !accountSync.email.isNullOrBlank() -> accountSync.email
                             else -> stringResource(R.string.account_drawer_synced_badge)
                         }
+                    } else if (hasAuthError) {
+                        stringResource(R.string.account_drawer_auth_error_badge)
                     } else {
                         stringResource(R.string.account_drawer_sign_in_desc)
                     },
                     color = when {
                         accountSync.isSignedIn && accountSync.isSyncing -> DrawerPalette.CyanAccent
-                        hasSyncError -> DrawerPalette.ErrorRed
+                        hasAnyError -> DrawerPalette.ErrorRed
                         else -> DrawerPalette.TextSecondary
                     },
                     fontSize = 11.5.sp,
@@ -492,3 +504,9 @@ private fun DrawerAccountCard(
         }
     }
 }
+
+@Composable
+private fun accountStateDisplayName(accountSync: AccountSyncUiState): String =
+    accountSync.displayName?.takeIf { it.isNotBlank() }
+        ?: accountSync.email?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.account_signed_in_fallback_name)

@@ -1,13 +1,21 @@
 package com.example.data.ai
 
+import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -41,13 +49,43 @@ interface AiChatbotService {
 class FirebaseAiChatbotService : AiChatbotService {
 
     companion object {
-        // Centralized conversational model identifier for easy lifecycle management.
+        private const val TAG = "AiChatbotService"
+        // Centralized conversational model identifiers for easy lifecycle management.
         internal const val CONVERSATION_MODEL = "gemini-3.5-flash-lite"
+        internal const val FALLBACK_CONVERSATION_MODEL = "gemini-4-hydrogen"
         internal const val DEFAULT_MAX_HISTORY_TURNS = 16
         internal const val DEFAULT_MAX_CONTEXT_CHARS = 12_000
         internal const val DEFAULT_MAX_CHARS_PER_TURN = 1_600
         internal const val DEFAULT_MAX_PROMPT_CHARS = 2_400
-        internal const val REQUEST_TIMEOUT_MS = 60_000L
+        internal const val PRIMARY_REQUEST_TIMEOUT_MS = 25_000L
+        internal const val FALLBACK_REQUEST_TIMEOUT_MS = 35_000L
+
+        private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded"
+        )
+
+        internal fun isTransientFailure(t: Throwable): Boolean {
+            if (t is RequestTimeoutException || t is QuotaExceededException) return true
+            if (t is ServerException) {
+                val msg = t.message.orEmpty().lowercase()
+                if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) {
+                    return false
+                }
+                return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) ||
+                    TRANSIENT_PHRASES.any { it in msg }
+            }
+            return false
+        }
 
         internal fun sanitizeChatInput(raw: String, maxLength: Int = DEFAULT_MAX_PROMPT_CHARS): String {
             return raw
@@ -154,20 +192,26 @@ class FirebaseAiChatbotService : AiChatbotService {
         }
     }
 
-    private val chatConfig by lazy {
-        generationConfig {
-            temperature = 0.65f
-            maxOutputTokens = 2048
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = ThinkingLevel.MINIMAL
-            }
+    private fun buildChatConfig(level: ThinkingLevel) = generationConfig {
+        temperature = 0.65f
+        maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
         }
     }
 
-    private val model by lazy {
+    private val primaryModel by lazy {
         Firebase.ai.generativeModel(
             modelName = CONVERSATION_MODEL,
-            generationConfig = chatConfig
+            generationConfig = buildChatConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private val fallbackModel by lazy {
+        // gemini-4-hydrogen rejects ThinkingLevel.MINIMAL with HTTP 400; use LOW.
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_CONVERSATION_MODEL,
+            generationConfig = buildChatConfig(ThinkingLevel.LOW)
         )
     }
 
@@ -191,19 +235,38 @@ class FirebaseAiChatbotService : AiChatbotService {
             }
         }
 
-        val chat = model.startChat(history = sdkHistory)
-
-        try {
-            withTimeout(REQUEST_TIMEOUT_MS) {
+        suspend fun streamFrom(targetModel: GenerativeModel, timeoutMs: Long): Boolean {
+            var emittedAny = false
+            withTimeout(timeoutMs) {
+                val chat = targetModel.startChat(history = sdkHistory)
                 chat.sendMessageStream(cleanPrompt).collect { chunk ->
                     val delta = chunk.text.orEmpty()
                     if (delta.isNotEmpty()) {
+                        emittedAny = true
                         emit(delta)
                     }
                 }
             }
+            return emittedAny
+        }
+
+        var emittedFromPrimary = false
+        try {
+            emittedFromPrimary = streamFrom(primaryModel, PRIMARY_REQUEST_TIMEOUT_MS)
+        } catch (e: TimeoutCancellationException) {
+            if (emittedFromPrimary) throw e
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Ana model timed out after ${PRIMARY_REQUEST_TIMEOUT_MS}ms; failing over", e)
+            streamFrom(fallbackModel, FALLBACK_REQUEST_TIMEOUT_MS)
         } catch (e: CancellationException) {
             throw e
+        } catch (t: Throwable) {
+            if (emittedFromPrimary || !isTransientFailure(t)) {
+                throw t
+            }
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Ana model hit transient error; failing over to fallback model", t)
+            streamFrom(fallbackModel, FALLBACK_REQUEST_TIMEOUT_MS)
         }
     }.flowOn(Dispatchers.IO)
 }

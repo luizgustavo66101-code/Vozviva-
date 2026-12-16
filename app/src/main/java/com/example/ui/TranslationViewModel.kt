@@ -5898,19 +5898,26 @@ class TranslationViewModel(application: Application) : AndroidViewModel(applicat
         }.lowercase()
 
         val app = getApplication<Application>()
-        return if (rawMsg.contains("429") ||
-            rawMsg.contains("quota") ||
-            rawMsg.contains("resource_exhausted") ||
-            rawMsg.contains("rate limit") ||
-            rawMsg.contains("too many requests")
-        ) {
-            app.getString(com.example.R.string.chatbot_quota_error)
-        } else {
-            val candidate = e.localizedMessage?.trim().orEmpty()
-            if (candidate.isNotBlank() && !candidate.contains("http", ignoreCase = true)) {
-                candidate
-            } else {
-                app.getString(com.example.R.string.chatbot_generic_error)
+        return when {
+            rawMsg.contains("app check") || rawMsg.contains("attestation") -> {
+                val detail = e.localizedMessage?.trim().takeIf { !it.isNullOrBlank() }
+                    ?: "Firebase App Check token invalid"
+                app.getString(com.example.R.string.chatbot_app_check_error, detail)
+            }
+            rawMsg.contains("429") ||
+                rawMsg.contains("quota") ||
+                rawMsg.contains("resource_exhausted") ||
+                rawMsg.contains("rate limit") ||
+                rawMsg.contains("too many requests") -> {
+                app.getString(com.example.R.string.chatbot_quota_error)
+            }
+            else -> {
+                val candidate = e.localizedMessage?.trim().orEmpty()
+                if (candidate.isNotBlank() && !candidate.contains("http", ignoreCase = true)) {
+                    candidate
+                } else {
+                    app.getString(com.example.R.string.chatbot_generic_error)
+                }
             }
         }
     }

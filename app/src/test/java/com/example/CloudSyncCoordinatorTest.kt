@@ -11,6 +11,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import com.example.data.cloud.AccountDeleteOutcome
 import com.example.data.cloud.AccountSyncUiState
 import com.example.data.cloud.ChatbotConversationDoc
@@ -21,6 +23,8 @@ import com.example.data.cloud.CloudSignInResult
 import com.example.data.cloud.CloudSyncCoordinator
 import com.example.data.cloud.CloudSyncStore
 import com.example.data.cloud.DictionaryPhraseDoc
+import com.example.data.cloud.GoogleAuthManager
+import com.example.data.cloud.GoogleSignInOutcome
 import com.example.data.cloud.RemoteSyncSnapshot
 import com.example.data.cloud.SavedTranslationDoc
 import com.example.data.cloud.SyncIdUtils
@@ -566,6 +570,53 @@ class CloudSyncCoordinatorTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `google auth manager distinguishes user cancellation from oauth configuration cancellation`() {
+        val manager = GoogleAuthManager(app)
+
+        val userDismissed = manager.classifySignInFailure(
+            GetCredentialCancellationException("activity is cancelled by the user.")
+        )
+        assertEquals(GoogleSignInOutcome.Cancelled, userDismissed)
+
+        val configRejected = manager.classifySignInFailure(
+            GetCredentialCancellationException("10: Developer console is not set up correctly")
+        )
+        assertTrue(configRejected is GoogleSignInOutcome.Error)
+        assertTrue((configRejected as GoogleSignInOutcome.Error).message.contains("Developer console"))
+
+        val providerError = manager.classifySignInFailure(
+            GetCredentialProviderConfigurationException("provider not configured")
+        )
+        assertTrue(providerError is GoogleSignInOutcome.Error)
+        assertTrue((providerError as GoogleSignInOutcome.Error).message.contains("provider not configured"))
+    }
+
+    @Test
+    fun `hamburger drawer shows auth error indicator when sign-in fails before login`() {
+        composeTestRule.setContent {
+            VozVivaTheme {
+                HamburgerDrawerSheet(
+                    isVoiceModeActive = true,
+                    isChatModeActive = false,
+                    onOpenAiChatbot = {},
+                    onSelectVoiceMode = {},
+                    onSelectChatMode = {},
+                    onOpenHistory = {},
+                    onOpenSettings = {},
+                    onCloseDrawer = {},
+                    accountSync = AccountSyncUiState(
+                        isSignedIn = false,
+                        authErrorMessage = "Falha OAuth SHA-1"
+                    )
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("drawer_account_card").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Falha no login — toque para tentar").assertIsDisplayed()
     }
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, condition: () -> Boolean) {

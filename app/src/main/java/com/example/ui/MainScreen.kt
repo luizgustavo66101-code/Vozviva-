@@ -1000,6 +1000,39 @@ fun MainScreen(
         }
     }
 
+    val drawerAuthError = if (!showSettingsSheet && !uiState.accountSync.isSignedIn) {
+        uiState.accountSync.authErrorMessage?.takeIf { it.isNotBlank() }
+    } else {
+        null
+    }
+    if (drawerAuthError != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissAccountSyncError() },
+            title = { Text(text = stringResource(R.string.account_auth_error_dialog_title)) },
+            text = { Text(text = drawerAuthError) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.dismissAccountSyncError()
+                        viewModel.signInWithGoogle(context)
+                    },
+                    modifier = Modifier.testTag("main_account_auth_retry_button")
+                ) {
+                    Text(text = stringResource(R.string.account_auth_retry_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissAccountSyncError() },
+                    modifier = Modifier.testTag("main_account_auth_dismiss_button")
+                ) {
+                    Text(text = stringResource(R.string.account_auth_close_cta))
+                }
+            },
+            modifier = Modifier.testTag("main_account_auth_error_dialog")
+        )
+    }
+
     // Bottom Sheets
     LaunchedEffect(showHistorySheet) {
         if (showHistorySheet) {

@@ -596,6 +596,26 @@ class AiChatbotAndHamburgerMenuTest {
     }
 
     @Test
+    fun `app check error surfaces clear guidance while preserving technical detail`() {
+        viewModel.isNetworkAvailable = { true }
+        viewModel.aiChatbotStreamOverride = {
+            flow {
+                throw IllegalStateException("Firebase App Check token is invalid.")
+            }
+        }
+
+        viewModel.sendChatbotMessage("Oi Ana")
+        awaitStreamingCondition {
+            !viewModel.uiState.value.aiChatbot.isSending &&
+                viewModel.uiState.value.aiChatbot.errorMessage != null
+        }
+
+        val error = viewModel.uiState.value.aiChatbot.errorMessage!!
+        assertTrue(error.contains("verificação de segurança", ignoreCase = true))
+        assertTrue(error.contains("Firebase App Check token is invalid.", ignoreCase = true))
+    }
+
+    @Test
     fun `trimHistoryForFreeTier bounds turns, char length, and keeps alternating user-model pairs`() {
         val longText = "a".repeat(2000)
         val raw = listOf(

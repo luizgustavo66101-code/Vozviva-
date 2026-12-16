@@ -300,4 +300,13 @@
     <string name="fullscreen_size_medium">M</string>
     <string name="fullscreen_size_large">G</string>
     <string name="fullscreen_size_max">MAX</string>
+    <string name="account_auth_provider_config_error">Google Play Services ou configuração OAuth indisponível para esta assinatura do app.</string>
+    <string name="account_auth_unsupported">O login com Google não é suportado neste dispositivo.</string>
+    <string name="account_auth_interrupted">O login foi interrompido pelo sistema. Tente novamente.</string>
+    <string name="account_auth_network_error">Sem conexão estável para concluir o login com o Google.</string>
+    <string name="account_auth_error_dialog_title">Não foi possível conectar</string>
+    <string name="account_auth_retry_cta">Tentar novamente</string>
+    <string name="account_auth_close_cta">Fechar</string>
+    <string name="account_drawer_auth_error_badge">Falha no login — toque para tentar</string>
+    <string name="chatbot_app_check_error">Falha na verificação de segurança do app (%1$s). Verifique sua internet, a hora automática do aparelho e se está usando a versão mais recente do APK.</string>
 </resources>
